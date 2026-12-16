@@ -144,7 +144,6 @@ jobs:
         run: bash -euo pipefail -c "$CMD"
 
       - name: Export build-time environment variables
-        if: inputs.build-env-json != '{}' || secrets.BUILD_SECRETS_JSON != ''
         env:
           BUILD_ENV_JSON: ${{ inputs.build-env-json }}
           BUILD_SECRETS_JSON: ${{ secrets.BUILD_SECRETS_JSON }}
