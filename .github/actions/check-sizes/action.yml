@@ -1,0 +1,95 @@
+name: Check Source File Sizes
+description: Enforces the 400-line warning target and 500-line hard ceiling across source files
+
+inputs:
+  roots:
+    description: Comma-separated directories to scan (relative to workspace root)
+    required: false
+    default: "src"
+  extensions:
+    description: Comma-separated file extensions to include
+    required: false
+    default: ".ts,.tsx,.astro,.css"
+  exclude-prefixes:
+    description: Comma-separated POSIX path prefixes or exact paths to exclude
+    required: false
+    default: ""
+  exclude-suffixes:
+    description: Comma-separated file suffixes to exclude (e.g. _test.go,.test.ts)
+    required: false
+    default: ""
+  target-limit:
+    description: Soft warning line-count target
+    required: false
+    default: "400"
+  hard-limit:
+    description: Hard failure line-count ceiling
+    required: false
+    default: "500"
+
+runs:
+  using: composite
+  steps:
+    - name: Check source file line counts
+      shell: bash
+      env:
+        INPUT_ROOTS: ${{ inputs.roots }}
+        INPUT_EXTENSIONS: ${{ inputs.extensions }}
+        INPUT_EXCLUDE_PREFIXES: ${{ inputs.exclude-prefixes }}
+        INPUT_EXCLUDE_SUFFIXES: ${{ inputs.exclude-suffixes }}
+        INPUT_TARGET_LIMIT: ${{ inputs.target-limit }}
+        INPUT_HARD_LIMIT: ${{ inputs.hard-limit }}
+      run: |
+        node -e '
+          const fs = require("node:fs");
+          const path = require("node:path");
+
+          const cwd = process.cwd();
+          const roots = process.env.INPUT_ROOTS.split(",").map((s) => s.trim()).filter(Boolean);
+          const extensions = new Set(process.env.INPUT_EXTENSIONS.split(",").map((s) => s.trim()).filter(Boolean));
+          const excludePrefixes = process.env.INPUT_EXCLUDE_PREFIXES.split(",").map((s) => s.trim()).filter(Boolean);
+          const excludeSuffixes = process.env.INPUT_EXCLUDE_SUFFIXES.split(",").map((s) => s.trim()).filter(Boolean);
+          const targetLimit = Number(process.env.INPUT_TARGET_LIMIT || 400);
+          const hardLimit = Number(process.env.INPUT_HARD_LIMIT || 500);
+          const skipDirs = new Set(["node_modules", "dist", ".git", ".wrangler", "vendor", "bin", "__pycache__", ".venv"]);
+
+          const files = [];
+          function walk(dir) {
+            if (!fs.existsSync(dir)) return;
+            for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+              const abs = path.join(dir, entry.name);
+              if (entry.isDirectory()) {
+                if (!skipDirs.has(entry.name)) walk(abs);
+                continue;
+              }
+              if (!entry.isFile() || !extensions.has(path.extname(entry.name))) continue;
+              const rel = path.relative(cwd, abs).split(path.sep).join("/");
+              if (excludePrefixes.some((p) => rel === p || rel.startsWith(p))) continue;
+              if (excludeSuffixes.some((s) => rel.endsWith(s))) continue;
+              files.push({ abs, rel });
+            }
+          }
+
+          for (const root of roots) walk(path.resolve(cwd, root));
+          files.sort((a, b) => a.rel.localeCompare(b.rel));
+
+          let warnings = 0;
+          let violations = 0;
+          for (const { abs, rel } of files) {
+            const content = fs.readFileSync(abs, "utf8");
+            const lines = content.length === 0 ? 0 : content.replace(/\r?\n$/, "").split(/\r?\n/).length;
+            if (lines > hardLimit) {
+              console.error(`::error file=${rel}::${rel} is ${lines} lines (hard ceiling: ${hardLimit})`);
+              violations += 1;
+            } else if (lines > targetLimit) {
+              console.warn(`::warning file=${rel}::${rel} is ${lines} lines (target: <= ${targetLimit})`);
+              warnings += 1;
+            }
+          }
+
+          if (violations > 0) {
+            console.error(`check-sizes failed: ${violations} file(s) exceed ${hardLimit} lines (${files.length} checked, ${warnings} warning(s)).`);
+            process.exit(1);
+          }
+          console.log(`check-sizes passed: ${files.length} file(s) checked (${warnings} warning(s), 0 violations).`);
+        '
