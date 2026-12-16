@@ -1,0 +1,90 @@
+name: Production Health Monitor
+
+on:
+  workflow_call:
+    inputs:
+      url:
+        description: Full health endpoint URL to check
+        type: string
+        required: true
+      expected-json-field:
+        description: Optional JSON field to assert on response body (e.g. status)
+        type: string
+        required: false
+        default: ""
+      expected-json-values:
+        description: Comma-separated acceptable values for expected-json-field
+        type: string
+        required: false
+        default: "ok,healthy"
+      follow-redirects:
+        description: Whether curl should follow HTTP redirects
+        type: boolean
+        required: false
+        default: true
+      timeout-minutes:
+        description: Job timeout in minutes
+        type: number
+        required: false
+        default: 5
+
+permissions:
+  contents: read
+
+jobs:
+  health-check:
+    name: Health Check
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    steps:
+      - name: Check health endpoint
+        env:
+          HEALTH_URL: ${{ inputs.url }}
+          EXPECTED_FIELD: ${{ inputs.expected-json-field }}
+          EXPECTED_VALUES: ${{ inputs.expected-json-values }}
+          FOLLOW_REDIRECTS: ${{ inputs.follow-redirects }}
+        run: |
+          CURL_FLAGS=(-sS --max-time 15)
+          if [ "$FOLLOW_REDIRECTS" = "true" ]; then
+            CURL_FLAGS+=(-L)
+          fi
+
+          echo "Checking $HEALTH_URL ..."
+          for attempt in 1 2 3; do
+            RESPONSE="$(curl "${CURL_FLAGS[@]}" -w '\n%{http_code}' "$HEALTH_URL" || true)"
+            STATUS="$(printf '%s' "$RESPONSE" | tail -n1)"
+            PAYLOAD="$(printf '%s' "$RESPONSE" | sed '$d')"
+
+            echo "Attempt $attempt returned HTTP ${STATUS:-000}"
+            if [ -n "$PAYLOAD" ]; then
+              printf '%s\n' "$PAYLOAD"
+            fi
+
+            if [ "$STATUS" = "200" ]; then
+              if [ -z "$EXPECTED_FIELD" ]; then
+                echo "Health check passed."
+                exit 0
+              fi
+              if node -e '
+                const data = JSON.parse(process.argv[1]);
+                const field = process.argv[2];
+                const allowed = process.argv[3].split(",").map((s) => s.trim()).filter(Boolean);
+                const actual = field.split(".").reduce((acc, key) => (acc && typeof acc === "object" ? acc[key] : undefined), data);
+                if (!allowed.includes(String(actual))) {
+                  console.error(`Unexpected ${field}=${actual} (expected one of: ${allowed.join(", ")})`);
+                  process.exit(1);
+                }
+              ' "$PAYLOAD" "$EXPECTED_FIELD" "$EXPECTED_VALUES"; then
+                echo "Health check passed ($EXPECTED_FIELD verified)."
+                exit 0
+              fi
+            fi
+
+            if [ "$attempt" -lt 3 ]; then
+              echo "Retrying in 5s..."
+              sleep 5
+            fi
+          done
+
+          echo "::error title=Health Check Failed::Health endpoint $HEALTH_URL failed after 3 attempts (last HTTP status: ${STATUS:-000})."
+          exit 1

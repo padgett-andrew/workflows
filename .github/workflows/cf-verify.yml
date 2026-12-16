@@ -1,0 +1,164 @@
+name: Cloudflare Worker Verify
+
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        description: Working directory for Node/npm commands (relative to repo root)
+        type: string
+        required: false
+        default: "."
+      node-version-file:
+        description: Path to Node version file (relative to repo root)
+        type: string
+        required: false
+        default: ".node-version"
+      install-command:
+        description: Dependency install command
+        type: string
+        required: false
+        default: "npm ci"
+      run-env-guard:
+        description: Fail if sensitive .env or .dev.vars files are tracked by git
+        type: boolean
+        required: false
+        default: true
+      pre-verify-command:
+        description: Optional command to run before lint/typecheck (e.g. env:check or codegen drift check)
+        type: string
+        required: false
+        default: ""
+      lint-command:
+        description: Lint command (empty string to skip)
+        type: string
+        required: false
+        default: "npm run lint"
+      typecheck-command:
+        description: Typecheck command (empty string to skip)
+        type: string
+        required: false
+        default: "npm run typecheck"
+      size-check-command:
+        description: File-size ceiling check command (empty string to skip)
+        type: string
+        required: false
+        default: "npm run check:sizes"
+      build-command:
+        description: Optional build command to run before tests (e.g. when tests inspect dist/)
+        type: string
+        required: false
+        default: ""
+      test-command:
+        description: Test command (empty string to skip)
+        type: string
+        required: false
+        default: "npm test"
+      dry-run-command:
+        description: Cloudflare Workers dry-run command (empty string to skip)
+        type: string
+        required: false
+        default: "npm run cf:dry-run"
+      post-verify-command:
+        description: Optional command to run after dry-run (e.g. docker build or migration guard)
+        type: string
+        required: false
+        default: ""
+      timeout-minutes:
+        description: Job timeout in minutes
+        type: number
+        required: false
+        default: 15
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify (${{ inputs.working-directory == '.' && 'Worker' || inputs.working-directory }})
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    concurrency:
+      group: cf-verify-${{ github.repository }}-${{ inputs.working-directory }}-${{ github.ref }}
+      cancel-in-progress: true
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Secret & tracked env file guard
+        if: inputs.run-env-guard
+        working-directory: .
+        run: |
+          tracked_env="$(git ls-files '.env' '.env.*' '*/.env' '*/.env.*' '.dev.vars' '.dev.vars.*' '*/.dev.vars' '*/.dev.vars.*' | grep -v -E '(^|/)\.(env|dev\.vars)\.example$' || true)"
+          if [ -n "$tracked_env" ]; then
+            echo "::error::Sensitive env files must never be committed: $tracked_env"
+            exit 1
+          fi
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: ${{ inputs.node-version-file }}
+          cache: npm
+          cache-dependency-path: ${{ inputs.working-directory == '.' && 'package-lock.json' || format('{0}/package-lock.json', inputs.working-directory) }}
+
+      - name: Install dependencies
+        env:
+          CMD: ${{ inputs.install-command }}
+        run: bash -euo pipefail -c "$CMD"
+
+      - name: Pre-verify checks
+        if: inputs.pre-verify-command != ''
+        env:
+          CMD: ${{ inputs.pre-verify-command }}
+          ASTRO_TELEMETRY_DISABLED: "1"
+        run: bash -euo pipefail -c "$CMD"
+
+      - name: Lint
+        if: inputs.lint-command != ''
+        env:
+          CMD: ${{ inputs.lint-command }}
+        run: bash -euo pipefail -c "$CMD"
+
+      - name: Typecheck
+        if: inputs.typecheck-command != ''
+        env:
+          CMD: ${{ inputs.typecheck-command }}
+          ASTRO_TELEMETRY_DISABLED: "1"
+        run: bash -euo pipefail -c "$CMD"
+
+      - name: File size ceiling check
+        if: inputs.size-check-command != ''
+        env:
+          CMD: ${{ inputs.size-check-command }}
+        run: bash -euo pipefail -c "$CMD"
+
+      - name: Build
+        if: inputs.build-command != ''
+        env:
+          CMD: ${{ inputs.build-command }}
+          ASTRO_TELEMETRY_DISABLED: "1"
+        run: bash -euo pipefail -c "$CMD"
+
+      - name: Unit & integration tests
+        if: inputs.test-command != ''
+        env:
+          CMD: ${{ inputs.test-command }}
+          ASTRO_TELEMETRY_DISABLED: "1"
+        run: bash -euo pipefail -c "$CMD"
+
+      - name: Cloudflare Workers dry-run
+        if: inputs.dry-run-command != ''
+        env:
+          CMD: ${{ inputs.dry-run-command }}
+          ASTRO_TELEMETRY_DISABLED: "1"
+        run: bash -euo pipefail -c "$CMD"
+
+      - name: Post-verify checks
+        if: inputs.post-verify-command != ''
+        env:
+          CMD: ${{ inputs.post-verify-command }}
+          ASTRO_TELEMETRY_DISABLED: "1"
+        run: bash -euo pipefail -c "$CMD"
