@@ -238,6 +238,117 @@ describe("padgett-check: migrations", () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("does not cross SQL statement boundaries and respects Goose header safe-migration annotations", () => {
+    const dir = makeTempRepo();
+    try {
+      writeFile(
+        dir,
+        "drizzle/0005_benign_multi_stmt.sql",
+        [
+          "ALTER TABLE events ALTER COLUMN title SET NOT NULL;",
+          "ALTER TABLE events ADD COLUMN type text;",
+        ].join("\n")
+      );
+      writeFile(
+        dir,
+        "backend/migrations/00003_safe_header.sql",
+        [
+          "-- safe-migration: legacy column removed after v2 rollout",
+          "  -- +goose Up",
+          "ALTER TABLE meals DROP COLUMN deprecated_flag;",
+          "  -- +goose Down",
+          "ALTER TABLE meals ADD COLUMN deprecated_flag boolean;",
+        ].join("\n")
+      );
+
+      const report = runChecks({ cwd: dir, checks: ["migrations"] });
+      assert.equal(report.ok, true);
+      assert.equal(report.errorCount, 0);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("padgett-check: hygiene & sizes edge cases", () => {
+  it("ignores commented Wrangler directives and non-Node hyphenated Docker images", () => {
+    const dir = makeTempRepo();
+    try {
+      writeFile(dir, ".node-version", "24\n");
+      writeFile(
+        dir,
+        "Dockerfile",
+        [
+          "FROM ghcr.io/org/my-node:1 AS custom",
+          "FROM docker.io/library/node:24-alpine@sha256:deadbeef AS runtime",
+        ].join("\n")
+      );
+      writeFile(
+        dir,
+        "wrangler.jsonc",
+        [
+          "{",
+          '  // "compatibility_date": "2024-01-01",',
+          '  "compatibility_date": "2026-11-01",',
+          '  // "preview_urls": true',
+          "}",
+        ].join("\n")
+      );
+      writeFile(
+        dir,
+        "wrangler.toml",
+        [
+          '# compatibility_date = "2024-01-01"',
+          'compatibility_date = "2026-11-01"',
+          "# preview_urls = true",
+        ].join("\n")
+      );
+      writeFile(dir, "standards.json", JSON.stringify({ hygiene: { requirePreviewUrls: true } }));
+
+      const report = runChecks({ cwd: dir, checks: ["hygiene"] });
+      assert.equal(report.ok, false);
+      const ids = report.issues.map((i) => `${i.ruleId}@${i.file}`);
+      assert.deepEqual(ids, [
+        "HYGIENE_WRANGLER_PREVIEW_URLS@wrangler.jsonc",
+        "HYGIENE_WRANGLER_PREVIEW_URLS@wrangler.toml",
+      ]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects non-positive or NaN size limits instead of silently bypassing checks", () => {
+    const dir = makeTempRepo();
+    try {
+      writeFile(dir, "src/ok.ts", "export const a = 1;\n");
+      assert.throws(
+        () =>
+          runChecks({
+            cwd: dir,
+            checks: ["sizes"],
+            overrides: { sizes: { hardLimit: Number.NaN } },
+          }),
+        /Invalid hardLimit/
+      );
+      assert.throws(
+        () =>
+          runChecks({
+            cwd: dir,
+            checks: ["sizes"],
+            overrides: { sizes: { targetLimit: 0 } },
+          }),
+        /Invalid targetLimit/
+      );
+      assert.throws(() =>
+        execFileSync(process.execPath, [CLI_PATH, "--sizes", "--hard-limit", "abc", "--cwd", dir], {
+          stdio: "pipe",
+        })
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("padgett-check CLI", () => {

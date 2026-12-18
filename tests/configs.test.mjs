@@ -10,6 +10,7 @@ import {
   extractTag,
   extractWorkflowRefs,
   formatAuditMarkdown,
+  resolveNodeVersionPaths,
 } from "../scripts/portfolio-audit.mjs";
 
 const require = createRequire(import.meta.url);
@@ -126,6 +127,14 @@ describe("shared config presets & package manifest", () => {
       extractWorkflowRefs("uses: padgett-andrew/workflows/.github/workflows/cf-verify.yml@v2\n"),
       ["v2"]
     );
+    const padgettServer = manifest.repos.find((r) => r.name === "padgett-server");
+    assert.deepEqual(resolveNodeVersionPaths(padgettServer), [
+      ".node-version",
+      "stacks/padgett-home/.node-version",
+    ]);
+    assert.deepEqual(resolveNodeVersionPaths({ nodeVersionFile: "custom/.node-version" }), [
+      "custom/.node-version",
+    ]);
     const md = formatAuditMarkdown(manifest, [
       {
         name: "weather",

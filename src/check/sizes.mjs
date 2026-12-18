@@ -118,10 +118,26 @@ function evaluateStandardFile(rel, lines, limits) {
   return null;
 }
 
+export function parsePositiveInt(value, label) {
+  if (typeof value === "number") {
+    if (Number.isInteger(value) && value > 0) return value;
+    throw new Error(`Invalid ${label}: "${value}" (expected a positive integer).`);
+  }
+  const str = String(value ?? "").trim();
+  if (!/^\d+$/.test(str)) {
+    throw new Error(`Invalid ${label}: "${value}" (expected a positive integer).`);
+  }
+  const parsed = Number.parseInt(str, 10);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+    throw new Error(`Invalid ${label}: "${value}" (expected a positive integer).`);
+  }
+  return parsed;
+}
+
 export function checkSizes(cwd, config, { now = new Date() } = {}) {
   const limits = {
-    targetLimit: Number(config.targetLimit ?? 400),
-    hardLimit: Number(config.hardLimit ?? 500),
+    targetLimit: parsePositiveInt(config.targetLimit ?? 400, "targetLimit"),
+    hardLimit: parsePositiveInt(config.hardLimit ?? 500, "hardLimit"),
   };
   const allowlist = config.allowlist ?? {};
   const files = collectCandidateFiles(cwd, config);

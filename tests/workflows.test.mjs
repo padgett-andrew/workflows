@@ -104,13 +104,22 @@ describe("GitHub Actions workflows & composite actions invariants", () => {
     assert.ok(checkSizes.includes("bin/padgett-check.mjs"));
   });
 
-  it("uses multiline masking and atomic --secrets-file in cf-deploy.yml", () => {
+  it("uses multiline masking, atomic --secrets-file, and env unset in cf-deploy.yml", () => {
     const deploy = fs.readFileSync(path.join(WORKFLOWS_DIR, "cf-deploy.yml"), "utf8");
     assert.ok(deploy.includes('crypto.randomBytes(16).toString("hex")'));
     assert.ok(deploy.includes("str.split(/\\r?\\n/)"));
     assert.ok(deploy.includes("--secrets-file"));
     assert.ok(deploy.includes("pre-deploy-command"));
     assert.ok(deploy.includes("DEPLOY_SECRETS_JSON"));
+    assert.ok(deploy.includes("unset DEPLOY_SECRETS_JSON"));
     assert.ok(deploy.includes("trap cleanup EXIT"));
+  });
+
+  it("sets up QEMU before multi-arch Docker Buildx in docker-publish.yml", () => {
+    const dockerPub = fs.readFileSync(path.join(WORKFLOWS_DIR, "docker-publish.yml"), "utf8");
+    const qemuIdx = dockerPub.indexOf("docker/setup-qemu-action@");
+    const buildxIdx = dockerPub.indexOf("docker/setup-buildx-action@");
+    assert.ok(qemuIdx > 0, "docker-publish.yml must configure docker/setup-qemu-action");
+    assert.ok(qemuIdx < buildxIdx, "setup-qemu-action must run before setup-buildx-action");
   });
 });

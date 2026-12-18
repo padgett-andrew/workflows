@@ -7,9 +7,9 @@ const DESTRUCTIVE_PATTERNS = [
   { label: "DROP TABLE", regex: /\bDROP\s+TABLE\b/gi },
   { label: "DROP COLUMN", regex: /\bDROP\s+COLUMN\b/gi },
   { label: "TRUNCATE", regex: /\bTRUNCATE\b(?:\s+TABLE)?/gi },
-  { label: "ALTER COLUMN ... TYPE", regex: /\bALTER\s+COLUMN\b[\s\S]{0,80}\bTYPE\b/gi },
+  { label: "ALTER COLUMN ... TYPE", regex: /\bALTER\s+COLUMN\b[^;]{0,80}\bTYPE\b/gi },
   { label: "RENAME COLUMN", regex: /\bRENAME\s+COLUMN\b/gi },
-  { label: "ALTER TABLE ... RENAME TO", regex: /\bALTER\s+TABLE\b[\s\S]{0,120}\bRENAME\s+TO\b/gi },
+  { label: "ALTER TABLE ... RENAME TO", regex: /\bALTER\s+TABLE\b[^;]{0,120}\bRENAME\s+TO\b/gi },
 ];
 
 /**
@@ -21,27 +21,27 @@ function stripSqlCommentsPreserveLines(sql) {
 }
 
 /**
- * For Goose migrations, blanks out everything outside `-- +goose Up` sections
- * (notably `-- +goose Down`) while keeping 1-based line numbers intact.
+ * For Goose migrations, blanks out `-- +goose Down` sections while preserving
+ * header comments above `-- +goose Up`, `-- +goose Up` SQL, and 1-based line numbers.
  */
 function maskGooseDownSections(raw) {
-  if (!/^--\s*\+goose\s+(?:Up|Down)\b/im.test(raw)) {
+  if (!/^\s*--\s*\+goose\s+(?:Up|Down)\b/im.test(raw)) {
     return raw;
   }
 
   const lines = raw.split(/\r?\n/);
-  let inUp = false;
+  let inDown = false;
   return lines
     .map((line) => {
       if (/^\s*--\s*\+goose\s+Up\b/i.test(line)) {
-        inUp = true;
+        inDown = false;
         return line;
       }
       if (/^\s*--\s*\+goose\s+Down\b/i.test(line)) {
-        inUp = false;
+        inDown = true;
         return "";
       }
-      return inUp ? line : "";
+      return inDown ? "" : line;
     })
     .join("\n");
 }

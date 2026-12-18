@@ -1,5 +1,11 @@
 #!/usr/bin/env node
-import { ALL_CHECKS, formatGithubAnnotation, formatIssue, runChecks } from "../src/check/index.mjs";
+import {
+  ALL_CHECKS,
+  formatGithubAnnotation,
+  formatIssue,
+  parsePositiveInt,
+  runChecks,
+} from "../src/check/index.mjs";
 
 const USAGE = `padgett-check — Zero-dependency repository fitness CLI (@apadgett/standards)
 
@@ -47,8 +53,8 @@ const SIZE_VALUE_FLAGS = {
   "--extensions": ["extensions", splitCsv],
   "--exclude-prefixes": ["excludePrefixes", splitCsv],
   "--exclude-suffixes": ["excludeSuffixes", splitCsv],
-  "--target-limit": ["targetLimit", Number],
-  "--hard-limit": ["hardLimit", Number],
+  "--target-limit": ["targetLimit", (v) => parsePositiveInt(v, "--target-limit")],
+  "--hard-limit": ["hardLimit", (v) => parsePositiveInt(v, "--hard-limit")],
 };
 
 function takeFlagValue(argv, index, flag) {

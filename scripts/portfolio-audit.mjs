@@ -9,6 +9,7 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 function fetchFile(owner, repo, filePath) {
   try {
@@ -81,9 +82,22 @@ export function formatAuditMarkdown(manifest, rows) {
   return `${lines.join("\n")}\n`;
 }
 
+export function resolveNodeVersionPaths(repo) {
+  if (repo.nodeVersionFile) return [repo.nodeVersionFile];
+  const candidates = [".node-version"];
+  for (const dir of repo.packageDirs ?? []) {
+    if (dir && dir !== ".") candidates.push(`${dir}/.node-version`);
+  }
+  return [...new Set(candidates)];
+}
+
 function checkNodeDrift(manifest, repo, driftReasons) {
   if (!repo.usesNode) return "n/a";
-  const rawNode = fetchFile(manifest.owner, repo.name, ".node-version");
+  let rawNode = null;
+  for (const nodePath of resolveNodeVersionPaths(repo)) {
+    rawNode = fetchFile(manifest.owner, repo.name, nodePath);
+    if (rawNode !== null) break;
+  }
   const major = rawNode?.trim().replace(/^v/, "").split(".")[0] ?? null;
   if (major !== manifest.expectedNodeMajor) driftReasons.push("node");
   return major ? `\`${major}\`` : "missing";
@@ -174,7 +188,7 @@ function auditRepo(manifest, repo) {
   };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   const manifestPath = path.resolve(process.argv[2] || "configs/portfolio.json");
   const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
   const rows = manifest.repos.map((repo) => auditRepo(manifest, repo));

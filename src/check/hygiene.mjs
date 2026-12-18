@@ -92,7 +92,8 @@ function checkNodeDockerParity(cwd, config, issues) {
     lines.forEach((lineText, idx) => {
       const trimmed = lineText.trim();
       if (!/^FROM\s+/i.test(trimmed)) return;
-      const nodeMatch = /\b(?:docker\.io\/library\/)?node:(\d+)(?:[.\-\w@]*)?/i.exec(trimmed);
+      const nodeMatch =
+        /(?:^|\s)(?:(?:docker\.io\/)?library\/)?node:(\d+)(?:[.\-\w:@]*)?(?=\s|$)/i.exec(trimmed);
       if (!nodeMatch) return;
       const dockerMajor = nodeMatch[1];
       if (dockerMajor !== expectedMajor) {
@@ -121,6 +122,20 @@ function findLineNumber(lines, regex) {
   return 1;
 }
 
+function stripJsoncCommentsPreserveLines(raw) {
+  return raw.replace(/"(?:\\.|[^"\\])*"|\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g, (match) => {
+    if (match.startsWith('"')) return match;
+    return match.replace(/[^\n]/g, " ");
+  });
+}
+
+function stripTomlCommentsPreserveLines(raw) {
+  return raw.replace(/"(?:\\.|[^"\\])*"|'[^'\r\n]*'|#[^\r\n]*/g, (match) => {
+    if (match.startsWith('"') || match.startsWith("'")) return match;
+    return " ".repeat(match.length);
+  });
+}
+
 function findCompatibilityDate(lines, isToml) {
   const dateRegex = isToml
     ? /^\s*compatibility_date\s*=\s*["'](\d{4}-\d{2}-\d{2})["']/
@@ -134,8 +149,11 @@ function findCompatibilityDate(lines, isToml) {
 }
 
 function auditSingleWranglerFile(rel, raw, minDate, requirePreview, issues) {
-  const lines = raw.split(/\r?\n/);
   const isToml = rel.endsWith(".toml");
+  const stripped = isToml
+    ? stripTomlCommentsPreserveLines(raw)
+    : stripJsoncCommentsPreserveLines(raw);
+  const lines = stripped.split(/\r?\n/);
   const found = findCompatibilityDate(lines, isToml);
 
   if (!found) {

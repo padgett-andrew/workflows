@@ -4,7 +4,7 @@ import { checkDocs } from "./docs.mjs";
 import { createIssue, formatGithubAnnotation, formatIssue, summarizeResults } from "./format.mjs";
 import { checkHygiene } from "./hygiene.mjs";
 import { checkMigrations } from "./migrations.mjs";
-import { checkSizes, countLines } from "./sizes.mjs";
+import { checkSizes, countLines, parsePositiveInt } from "./sizes.mjs";
 
 const ALL_CHECKS = ["sizes", "hygiene", "docs", "migrations"];
 
@@ -71,5 +71,6 @@ export {
   formatIssue,
   loadConfig,
   mergeConfig,
+  parsePositiveInt,
   summarizeResults,
 };

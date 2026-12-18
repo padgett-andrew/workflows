@@ -282,6 +282,7 @@ jobs:
             fi
           fi
 
+          unset DEPLOY_SECRETS_JSON
           bash -euo pipefail -c "${CMD}${EXTRA_ARGS}"
 
       - name: Post-deploy smoke check
