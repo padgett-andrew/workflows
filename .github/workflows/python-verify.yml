@@ -1,0 +1,136 @@
+name: Python Verify (uv)
+
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        description: Working directory containing pyproject.toml (relative to repo root)
+        type: string
+        required: false
+        default: "."
+      python-version:
+        description: Python version installed via uv
+        type: string
+        required: false
+        default: "3.12"
+      sync-command:
+        description: Dependency sync command
+        type: string
+        required: false
+        default: "uv sync --frozen"
+      ruff-paths:
+        description: Space-separated paths passed to ruff check and ruff format --check
+        type: string
+        required: false
+        default: "src tests scripts"
+      run-ruff-format:
+        description: Enforce ruff format --check in addition to ruff check
+        type: boolean
+        required: false
+        default: true
+      run-import-linter:
+        description: Run import-linter (uv run lint-imports)
+        type: boolean
+        required: false
+        default: false
+      size-check-command:
+        description: Optional file-size check command (empty string to skip)
+        type: string
+        required: false
+        default: ""
+      test-command:
+        description: Pytest command (empty string to skip)
+        type: string
+        required: false
+        default: "uv run pytest -v"
+      post-verify-command:
+        description: Optional post-verify command (e.g. pyright or schema export check)
+        type: string
+        required: false
+        default: ""
+      run-gitleaks:
+        description: Run SHA256-verified gitleaks secret scan
+        type: boolean
+        required: false
+        default: true
+      timeout-minutes:
+        description: Job timeout in minutes
+        type: number
+        required: false
+        default: 15
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify Python (${{ inputs.working-directory == '.' && 'uv' || inputs.working-directory }})
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    concurrency:
+      group: python-verify-${{ github.repository }}-${{ inputs.working-directory }}-${{ github.ref }}
+      cancel-in-progress: true
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Gitleaks secret scan
+        if: inputs.run-gitleaks
+        uses: padgett-andrew/workflows/.github/actions/gitleaks-scan@v2
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Install Python
+        env:
+          PYTHON_VERSION: ${{ inputs.python-version }}
+        run: uv python install "$PYTHON_VERSION"
+
+      - name: Sync dependencies
+        env:
+          CMD: ${{ inputs.sync-command }}
+        run: bash -euo pipefail -c "$CMD"
+
+      - name: Lint with Ruff
+        env:
+          RUFF_PATHS: ${{ inputs.ruff-paths }}
+        run: |
+          set -euo pipefail
+          read -r -a PATHS <<< "$RUFF_PATHS"
+          uv run ruff check "${PATHS[@]}"
+
+      - name: Check formatting with Ruff
+        if: inputs.run-ruff-format
+        env:
+          RUFF_PATHS: ${{ inputs.ruff-paths }}
+        run: |
+          set -euo pipefail
+          read -r -a PATHS <<< "$RUFF_PATHS"
+          uv run ruff format --check "${PATHS[@]}"
+
+      - name: Check architecture contracts with import-linter
+        if: inputs.run-import-linter
+        run: uv run lint-imports
+
+      - name: File size ceiling check
+        if: inputs.size-check-command != ''
+        env:
+          CMD: ${{ inputs.size-check-command }}
+        run: bash -euo pipefail -c "$CMD"
+
+      - name: Run pytest
+        if: inputs.test-command != ''
+        env:
+          CMD: ${{ inputs.test-command }}
+        run: bash -euo pipefail -c "$CMD"
+
+      - name: Post-verify checks
+        if: inputs.post-verify-command != ''
+        env:
+          CMD: ${{ inputs.post-verify-command }}
+        run: bash -euo pipefail -c "$CMD"

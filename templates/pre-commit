@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Shared fast (<1s) pre-commit hook from @apadgett/standards (padgett-andrew/workflows).
+# Install per repo: git config core.hooksPath .githooks
+
+# 1. Block staging forbidden secret, credential, or runtime database files
+STAGED="$(git diff --cached --name-only --diff-filter=ACM)"
+if [[ -n "${STAGED}" ]]; then
+  FORBIDDEN="$(printf '%s\n' "${STAGED}" \
+    | grep -E '(^|/)\.env($|\.)|(^|/)\.dev\.vars($|\.)|\.(pem|key|p12|sqlite|sqlite3|db|db-wal|db-shm)$|(^|/)service-account[^/]*\.json$' \
+    | grep -vE '(^|/)\.(env|dev\.vars)\.(example|template|sample)$' || true)"
+  if [[ -n "${FORBIDDEN}" ]]; then
+    echo "ERROR: Refusing to commit sensitive or runtime file(s):" >&2
+    printf '%s\n' "${FORBIDDEN}" >&2
+    echo "Remove from index with: git reset HEAD <file>" >&2
+    exit 1
+  fi
+fi
+
+# 2. Scan staged diff for accidental secrets if gitleaks is installed locally
+if command -v gitleaks >/dev/null 2>&1; then
+  REPO_ROOT="$(git rev-parse --show-toplevel)"
+  GITLEAKS_CONFIG=""
+  for candidate in \
+    "${REPO_ROOT}/.gitleaks.toml" \
+    "${REPO_ROOT}/.githooks/gitleaks.toml" \
+    "${REPO_ROOT}/node_modules/@apadgett/standards/configs/gitleaks.toml"; do
+    if [[ -f "${candidate}" ]]; then
+      GITLEAKS_CONFIG="${candidate}"
+      break
+    fi
+  done
+
+  if [[ -n "${GITLEAKS_CONFIG}" ]]; then
+    gitleaks protect --staged --redact --no-banner --config "${GITLEAKS_CONFIG}"
+  else
+    gitleaks protect --staged --redact --no-banner
+  fi
+else
+  echo "INFO: gitleaks not installed locally; CI will run full gitleaks secret scan." >&2
+fi

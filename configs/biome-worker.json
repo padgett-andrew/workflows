@@ -1,0 +1,30 @@
+{
+  "$schema": "https://biomejs.dev/schemas/2.6.11/schema.json",
+  "linter": {
+    "rules": {
+      "correctness": {
+        "noNodejsModules": "error"
+      }
+    }
+  },
+  "overrides": [
+    {
+      "includes": [
+        "scripts/**",
+        "src/scripts/**",
+        "src/server/node.ts",
+        "tests/**",
+        "**/*.test.*",
+        "**/*.spec.*",
+        "*.config.*"
+      ],
+      "linter": {
+        "rules": {
+          "correctness": {
+            "noNodejsModules": "off"
+          }
+        }
+      }
+    }
+  ]
+}

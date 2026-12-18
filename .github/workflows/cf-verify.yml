@@ -19,47 +19,57 @@ on:
         required: false
         default: "npm ci"
       run-env-guard:
-        description: Fail if sensitive .env or .dev.vars files are tracked by git
+        description: Fail if sensitive .env, .dev.vars, private keys, or DB files are tracked by git
         type: boolean
         required: false
         default: true
+      run-gitleaks:
+        description: Run SHA256-verified gitleaks secret scan against the working tree
+        type: boolean
+        required: false
+        default: true
+      verify-command:
+        description: Optional single canonical verify command (e.g. npm run verify); skips granular lint/typecheck/size/build/test/dry-run when set
+        type: string
+        required: false
+        default: ""
       pre-verify-command:
-        description: Optional command to run before lint/typecheck (e.g. env:check or codegen drift check)
+        description: Optional command to run before verification (e.g. env:check or codegen drift check)
         type: string
         required: false
         default: ""
       lint-command:
-        description: Lint command (empty string to skip)
+        description: Lint command (empty string to skip; ignored when verify-command is set)
         type: string
         required: false
         default: "npm run lint"
       typecheck-command:
-        description: Typecheck command (empty string to skip)
+        description: Typecheck command (empty string to skip; ignored when verify-command is set)
         type: string
         required: false
         default: "npm run typecheck"
       size-check-command:
-        description: File-size ceiling check command (empty string to skip)
+        description: File-size ceiling check command (empty string to skip; ignored when verify-command is set)
         type: string
         required: false
         default: "npm run check:sizes"
       build-command:
-        description: Optional build command to run before tests (e.g. when tests inspect dist/)
+        description: Optional build command before tests (ignored when verify-command is set)
         type: string
         required: false
         default: ""
       test-command:
-        description: Test command (empty string to skip)
+        description: Test command (empty string to skip; ignored when verify-command is set)
         type: string
         required: false
         default: "npm test"
       dry-run-command:
-        description: Cloudflare Workers dry-run command (empty string to skip)
+        description: Cloudflare Workers dry-run command (empty string to skip; ignored when verify-command is set)
         type: string
         required: false
         default: "npm run cf:dry-run"
       post-verify-command:
-        description: Optional command to run after dry-run (e.g. docker build or migration guard)
+        description: Optional command to run after verification (e.g. docker build or migration guard)
         type: string
         required: false
         default: ""
@@ -87,15 +97,20 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Secret & tracked env file guard
+      - name: Secret & tracked forbidden file guard
         if: inputs.run-env-guard
         working-directory: .
         run: |
-          tracked_env="$(git ls-files '.env' '.env.*' '*/.env' '*/.env.*' '.dev.vars' '.dev.vars.*' '*/.dev.vars' '*/.dev.vars.*' | grep -v -E '(^|/)\.(env|dev\.vars)\.example$' || true)"
-          if [ -n "$tracked_env" ]; then
-            echo "::error::Sensitive env files must never be committed: $tracked_env"
+          set -euo pipefail
+          tracked_forbidden="$(git ls-files | grep -E '(^|/)\.env($|\.)|(^|/)\.dev\.vars($|\.)|\.(pem|key|p12|sqlite|sqlite3|db|db-wal|db-shm)$|(^|/)service-account[^/]*\.json$' | grep -v -E '(^|/)\.(env|dev\.vars)\.(example|template|sample)$' || true)"
+          if [ -n "$tracked_forbidden" ]; then
+            echo "::error::Sensitive or runtime files must never be committed: $tracked_forbidden"
             exit 1
           fi
+
+      - name: Gitleaks secret scan
+        if: inputs.run-gitleaks
+        uses: padgett-andrew/workflows/.github/actions/gitleaks-scan@v2
 
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -116,41 +131,48 @@ jobs:
           ASTRO_TELEMETRY_DISABLED: "1"
         run: bash -euo pipefail -c "$CMD"
 
+      - name: Unified verify command
+        if: inputs.verify-command != ''
+        env:
+          CMD: ${{ inputs.verify-command }}
+          ASTRO_TELEMETRY_DISABLED: "1"
+        run: bash -euo pipefail -c "$CMD"
+
       - name: Lint
-        if: inputs.lint-command != ''
+        if: inputs.verify-command == '' && inputs.lint-command != ''
         env:
           CMD: ${{ inputs.lint-command }}
         run: bash -euo pipefail -c "$CMD"
 
       - name: Typecheck
-        if: inputs.typecheck-command != ''
+        if: inputs.verify-command == '' && inputs.typecheck-command != ''
         env:
           CMD: ${{ inputs.typecheck-command }}
           ASTRO_TELEMETRY_DISABLED: "1"
         run: bash -euo pipefail -c "$CMD"
 
       - name: File size ceiling check
-        if: inputs.size-check-command != ''
+        if: inputs.verify-command == '' && inputs.size-check-command != ''
         env:
           CMD: ${{ inputs.size-check-command }}
         run: bash -euo pipefail -c "$CMD"
 
       - name: Build
-        if: inputs.build-command != ''
+        if: inputs.verify-command == '' && inputs.build-command != ''
         env:
           CMD: ${{ inputs.build-command }}
           ASTRO_TELEMETRY_DISABLED: "1"
         run: bash -euo pipefail -c "$CMD"
 
       - name: Unit & integration tests
-        if: inputs.test-command != ''
+        if: inputs.verify-command == '' && inputs.test-command != ''
         env:
           CMD: ${{ inputs.test-command }}
           ASTRO_TELEMETRY_DISABLED: "1"
         run: bash -euo pipefail -c "$CMD"
 
       - name: Cloudflare Workers dry-run
-        if: inputs.dry-run-command != ''
+        if: inputs.verify-command == '' && inputs.dry-run-command != ''
         env:
           CMD: ${{ inputs.dry-run-command }}
           ASTRO_TELEMETRY_DISABLED: "1"

@@ -1,0 +1,77 @@
+name: CI (Self-Verification)
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-workflows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Verify Workflows, Presets & Fitness CLI
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Gitleaks secret scan
+        uses: ./.github/actions/gitleaks-scan
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+
+      - name: Lint GitHub Actions workflows with actionlint + shellcheck
+        run: |
+          set -euo pipefail
+          ACTIONLINT_VERSION="1.7.12"
+          ACTIONLINT_SHA256="8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+          BIN_DIR="${RUNNER_TEMP:-/tmp}/actionlint-${ACTIONLINT_VERSION}"
+          mkdir -p "$BIN_DIR"
+          ARCHIVE="${BIN_DIR}/actionlint.tar.gz"
+          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" -o "$ARCHIVE"
+          printf '%s  %s\n' "$ACTIONLINT_SHA256" "$ARCHIVE" | sha256sum -c -
+          tar -xzf "$ARCHIVE" -C "$BIN_DIR" actionlint
+          "${BIN_DIR}/actionlint"
+
+      - name: Lint shell hook template with shellcheck
+        run: shellcheck templates/pre-commit
+
+      - name: Run padgett-check fitness checks on self
+        run: node bin/padgett-check.mjs --all
+
+      - name: Run unit test suite
+        run: node --test tests/*.test.mjs
+
+      - name: Verify Biome 2.6.11 manifest and config resolution
+        run: |
+          set -euo pipefail
+          WORK_DIR="$(mktemp -d)"
+          trap 'rm -rf "$WORK_DIR"' EXIT
+          mkdir -p "${WORK_DIR}/node_modules/@apadgett" "${WORK_DIR}/src"
+          ln -s "$PWD" "${WORK_DIR}/node_modules/@apadgett/standards"
+          printf 'node_modules/\n' > "${WORK_DIR}/.gitignore"
+          cat <<'EOF' > "${WORK_DIR}/biome.json"
+          {
+            "$schema": "https://biomejs.dev/schemas/2.6.11/schema.json",
+            "extends": ["@apadgett/standards/configs/base", "@apadgett/standards/configs/worker"],
+            "files": { "includes": ["src/**"] }
+          }
+          EOF
+          cat <<'EOF' > "${WORK_DIR}/src/ok.ts"
+          export function ok(n: number): number {
+            return n + 1;
+          }
+          EOF
+          npx --yes @biomejs/biome@2.6.11 inspect config --config-path "$WORK_DIR" >/dev/null
+          npx --yes @biomejs/biome@2.6.11 check --config-path "$WORK_DIR" "${WORK_DIR}/src/ok.ts"

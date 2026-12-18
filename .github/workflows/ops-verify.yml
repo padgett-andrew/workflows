@@ -1,0 +1,160 @@
+name: Ops & Infrastructure Verify
+
+on:
+  workflow_call:
+    inputs:
+      run-actionlint:
+        description: Validate .github/workflows/*.yml with pinned actionlint
+        type: boolean
+        required: false
+        default: true
+      run-shellcheck:
+        description: Lint shell scripts with shellcheck
+        type: boolean
+        required: false
+        default: true
+      run-shfmt:
+        description: Verify shell script formatting with shfmt -d
+        type: boolean
+        required: false
+        default: false
+      shell-paths:
+        description: Space-separated directories or files to scan for shell scripts
+        type: string
+        required: false
+        default: "scripts .githooks"
+      compose-dir:
+        description: Optional directory containing Docker Compose stacks to validate with docker compose config -q
+        type: string
+        required: false
+        default: ""
+      custom-verify-command:
+        description: Optional custom verification command (e.g. backup/restore DR parity check)
+        type: string
+        required: false
+        default: ""
+      run-gitleaks:
+        description: Run SHA256-verified gitleaks secret scan
+        type: boolean
+        required: false
+        default: true
+      timeout-minutes:
+        description: Job timeout in minutes
+        type: number
+        required: false
+        default: 15
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify Ops & Scripts
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    concurrency:
+      group: ops-verify-${{ github.repository }}-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Gitleaks secret scan
+        if: inputs.run-gitleaks
+        uses: padgett-andrew/workflows/.github/actions/gitleaks-scan@v2
+
+      - name: Lint GitHub Actions workflows with actionlint
+        if: inputs.run-actionlint
+        run: |
+          set -euo pipefail
+          if [ ! -d ".github/workflows" ]; then
+            echo "No .github/workflows directory; skipping actionlint."
+            exit 0
+          fi
+          ACTIONLINT_VERSION="1.7.12"
+          ACTIONLINT_SHA256="8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+          BIN_DIR="${RUNNER_TEMP:-/tmp}/actionlint-${ACTIONLINT_VERSION}"
+          mkdir -p "$BIN_DIR"
+          ARCHIVE="${BIN_DIR}/actionlint.tar.gz"
+          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" -o "$ARCHIVE"
+          printf '%s  %s\n' "$ACTIONLINT_SHA256" "$ARCHIVE" | sha256sum -c -
+          tar -xzf "$ARCHIVE" -C "$BIN_DIR" actionlint
+          "${BIN_DIR}/actionlint"
+
+      - name: Lint shell scripts with shellcheck
+        if: inputs.run-shellcheck
+        env:
+          SHELL_PATHS: ${{ inputs.shell-paths }}
+        run: |
+          set -euo pipefail
+          read -r -a ROOTS <<< "$SHELL_PATHS"
+          SCRIPTS=()
+          for root in "${ROOTS[@]}"; do
+            [ -e "$root" ] || continue
+            while IFS= read -r -d '' file; do
+              if [[ "$file" == *.sh ]] || head -n 1 "$file" 2>/dev/null | grep -qE '^#!.*\b(ba|da|k|z)?sh\b'; then
+                SCRIPTS+=("$file")
+              fi
+            done < <(find "$root" -type f -print0)
+          done
+          if [ "${#SCRIPTS[@]}" -eq 0 ]; then
+            echo "No shell scripts found in: $SHELL_PATHS"
+            exit 0
+          fi
+          shellcheck "${SCRIPTS[@]}"
+
+      - name: Check shell formatting with shfmt
+        if: inputs.run-shfmt
+        env:
+          SHELL_PATHS: ${{ inputs.shell-paths }}
+        run: |
+          set -euo pipefail
+          if ! command -v shfmt >/dev/null 2>&1; then
+            echo "::error::shfmt is not installed on runner; install shfmt or set run-shfmt: false."
+            exit 1
+          fi
+          read -r -a ROOTS <<< "$SHELL_PATHS"
+          EXISTING=()
+          for root in "${ROOTS[@]}"; do
+            [ -e "$root" ] && EXISTING+=("$root")
+          done
+          if [ "${#EXISTING[@]}" -gt 0 ]; then
+            shfmt -d "${EXISTING[@]}"
+          fi
+
+      - name: Validate Docker Compose configurations
+        if: inputs.compose-dir != ''
+        env:
+          COMPOSE_DIR: ${{ inputs.compose-dir }}
+        run: |
+          set -euo pipefail
+          if [ ! -d "$COMPOSE_DIR" ]; then
+            echo "::error::compose-dir '$COMPOSE_DIR' does not exist."
+            exit 1
+          fi
+          TEMP_ENVS=()
+          cleanup() {
+            for f in "${TEMP_ENVS[@]}"; do
+              rm -f "$f"
+            done
+          }
+          trap cleanup EXIT
+
+          COUNT=0
+          while IFS= read -r -d '' compose_file; do
+            COUNT=$((COUNT + 1))
+            stack_dir="$(dirname "$compose_file")"
+            if [ ! -f "${stack_dir}/.env" ] && [ -f "${stack_dir}/.env.example" ]; then
+              cp "${stack_dir}/.env.example" "${stack_dir}/.env"
+              TEMP_ENVS+=("${stack_dir}/.env")
+            fi
+            echo "Validating ${compose_file} ..."
+            docker compose -f "$compose_file" config -q
+          done < <(find "$COMPOSE_DIR" -maxdepth 3 \( -name 'compose.yaml' -o -name 'compose.yml' -o -name 'docker-compose*.yml' -o -name 'docker-compose*.yaml' \) -print0 | sort -z)
+          echo "Validated ${COUNT} Docker Compose file(s)."
+
+      - name: Custom ops verification command
+        if: inputs.custom-verify-command != ''
+        env:
+          CMD: ${{ inputs.custom-verify-command }}
+        run: bash -euo pipefail -c "$CMD"

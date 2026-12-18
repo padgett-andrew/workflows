@@ -77,117 +77,21 @@ jobs:
     concurrency:
       group: cf-preview-${{ github.repository }}-${{ inputs.working-directory }}-${{ github.ref }}
       cancel-in-progress: true
-    defaults:
-      run:
-        working-directory: ${{ inputs.working-directory }}
     steps:
-      - name: Check Cloudflare credentials
-        id: creds
-        working-directory: .
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || inputs.cloudflare-account-id }}
-        run: |
-          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
-            echo "configured=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Skipping PR preview upload because Cloudflare credentials are not configured."
-          else
-            echo "configured=true" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Checkout repository
-        if: steps.creds.outputs.configured == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Setup Node.js
-        if: steps.creds.outputs.configured == 'true'
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - name: Upload Cloudflare Worker PR preview
+        uses: padgett-andrew/workflows/.github/actions/cf-preview-core@v2
         with:
+          working-directory: ${{ inputs.working-directory }}
           node-version-file: ${{ inputs.node-version-file }}
-          cache: npm
-          cache-dependency-path: ${{ inputs.working-directory == '.' && 'package-lock.json' || format('{0}/package-lock.json', inputs.working-directory) }}
-
-      - name: Install dependencies
-        if: steps.creds.outputs.configured == 'true'
-        env:
-          CMD: ${{ inputs.install-command }}
-        run: bash -euo pipefail -c "$CMD"
-
-      - name: Export build-time environment variables
-        if: steps.creds.outputs.configured == 'true'
-        env:
-          BUILD_ENV_JSON: ${{ inputs.build-env-json }}
-          BUILD_SECRETS_JSON: ${{ secrets.BUILD_SECRETS_JSON }}
-        run: |
-          node -e '
-            const fs = require("node:fs");
-            const envFile = process.env.GITHUB_ENV;
-            const writeEntries = (raw, mask) => {
-              if (!raw) return;
-              const obj = JSON.parse(raw);
-              for (const [k, v] of Object.entries(obj)) {
-                if (v === undefined || v === null || v === "") continue;
-                const str = String(v);
-                if (mask) console.log(`::add-mask::${str}`);
-                const delimiter = `EOF_${k}_${Date.now()}`;
-                fs.appendFileSync(envFile, `${k}<<${delimiter}\n${str}\n${delimiter}\n`);
-              }
-            };
-            writeEntries(process.env.BUILD_ENV_JSON, false);
-            writeEntries(process.env.BUILD_SECRETS_JSON, true);
-          '
-
-      - name: Build preview bundle
-        if: steps.creds.outputs.configured == 'true' && inputs.build-command != ''
-        env:
-          CMD: ${{ inputs.build-command }}
-          ASTRO_TELEMETRY_DISABLED: "1"
-          CLOUDFLARE_ENV: ${{ inputs.wrangler-env }}
-        run: bash -euo pipefail -c "$CMD"
-
-      - name: Upload Cloudflare Worker preview version
-        id: upload
-        if: steps.creds.outputs.configured == 'true'
-        env:
-          WRANGLER_ENV: ${{ inputs.wrangler-env }}
-          CLOUDFLARE_ENV: ${{ inputs.wrangler-env }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || inputs.cloudflare-account-id }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: |
-          ALIAS="pr-${PR_NUMBER}"
-          ARGS=(versions upload --preview-alias "$ALIAS")
-          if [ -n "$WRANGLER_ENV" ]; then
-            ARGS+=(--env "$WRANGLER_ENV")
-          fi
-          OUTPUT="$(npx --no-install wrangler "${ARGS[@]}" 2>&1 | tee /dev/stderr)"
-          ALIAS_URL="$(printf '%s\n' "$OUTPUT" | grep -oE 'https://[a-zA-Z0-9._-]+\.workers\.dev' | grep -E "https://${ALIAS}-" | head -n1 || true)"
-          PREVIEW_URL="$(printf '%s\n' "$OUTPUT" | grep -oE 'https://[a-zA-Z0-9._-]+\.workers\.dev' | head -n1 || true)"
-          FINAL_URL="${ALIAS_URL:-$PREVIEW_URL}"
-          echo "preview_url=${FINAL_URL}" >> "$GITHUB_OUTPUT"
-          if [ -n "$FINAL_URL" ]; then
-            echo "Preview available at: $FINAL_URL"
-          fi
-
-      - name: Upsert sticky PR preview comment
-        if: steps.creds.outputs.configured == 'true' && inputs.comment-pr && steps.upload.outputs.preview_url != ''
-        working-directory: .
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          PREVIEW_URL: ${{ steps.upload.outputs.preview_url }}
-          COMMIT_SHA: ${{ github.event.pull_request.head.sha }}
-          WORK_DIR: ${{ inputs.working-directory }}
-        run: |
-          MARKER="<!-- cf-worker-preview:${WORK_DIR} -->"
-          SHORT_SHA="${COMMIT_SHA:0:7}"
-          BODY=$(printf '%s\n**Cloudflare Worker Preview Ready**\n\n- **Preview URL:** %s\n- **Commit:** `%s`\n' "$MARKER" "$PREVIEW_URL" "$SHORT_SHA")
-          EXISTING_ID="$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" --paginate --jq ".[] | select(.body | contains(\"${MARKER}\")) | .id" | head -n1 || true)"
-          if [ -n "$EXISTING_ID" ]; then
-            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${EXISTING_ID}" -f body="$BODY" >/dev/null
-          else
-            gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" -f body="$BODY" >/dev/null
-          fi
+          install-command: ${{ inputs.install-command }}
+          build-command: ${{ inputs.build-command }}
+          wrangler-env: ${{ inputs.wrangler-env }}
+          build-env-json: ${{ inputs.build-env-json }}
+          build-secrets-json: ${{ secrets.BUILD_SECRETS_JSON }}
+          cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          cloudflare-account-id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || inputs.cloudflare-account-id }}
+          comment-pr: ${{ inputs.comment-pr }}
+          gh-token: ${{ github.token }}
 
   preview-env:
     name: PR Preview (Environment)
@@ -198,115 +102,19 @@ jobs:
     concurrency:
       group: cf-preview-${{ github.repository }}-${{ inputs.environment }}-${{ github.ref }}
       cancel-in-progress: true
-    defaults:
-      run:
-        working-directory: ${{ inputs.working-directory }}
     steps:
-      - name: Check Cloudflare credentials
-        id: creds
-        working-directory: .
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || inputs.cloudflare-account-id }}
-        run: |
-          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
-            echo "configured=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Skipping PR preview upload because Cloudflare credentials are not configured."
-          else
-            echo "configured=true" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Checkout repository
-        if: steps.creds.outputs.configured == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Setup Node.js
-        if: steps.creds.outputs.configured == 'true'
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - name: Upload Cloudflare Worker PR preview (${{ inputs.environment }})
+        uses: padgett-andrew/workflows/.github/actions/cf-preview-core@v2
         with:
+          working-directory: ${{ inputs.working-directory }}
           node-version-file: ${{ inputs.node-version-file }}
-          cache: npm
-          cache-dependency-path: ${{ inputs.working-directory == '.' && 'package-lock.json' || format('{0}/package-lock.json', inputs.working-directory) }}
-
-      - name: Install dependencies
-        if: steps.creds.outputs.configured == 'true'
-        env:
-          CMD: ${{ inputs.install-command }}
-        run: bash -euo pipefail -c "$CMD"
-
-      - name: Export build-time environment variables
-        if: steps.creds.outputs.configured == 'true'
-        env:
-          BUILD_ENV_JSON: ${{ inputs.build-env-json }}
-          BUILD_SECRETS_JSON: ${{ secrets.BUILD_SECRETS_JSON }}
-        run: |
-          node -e '
-            const fs = require("node:fs");
-            const envFile = process.env.GITHUB_ENV;
-            const writeEntries = (raw, mask) => {
-              if (!raw) return;
-              const obj = JSON.parse(raw);
-              for (const [k, v] of Object.entries(obj)) {
-                if (v === undefined || v === null || v === "") continue;
-                const str = String(v);
-                if (mask) console.log(`::add-mask::${str}`);
-                const delimiter = `EOF_${k}_${Date.now()}`;
-                fs.appendFileSync(envFile, `${k}<<${delimiter}\n${str}\n${delimiter}\n`);
-              }
-            };
-            writeEntries(process.env.BUILD_ENV_JSON, false);
-            writeEntries(process.env.BUILD_SECRETS_JSON, true);
-          '
-
-      - name: Build preview bundle
-        if: steps.creds.outputs.configured == 'true' && inputs.build-command != ''
-        env:
-          CMD: ${{ inputs.build-command }}
-          ASTRO_TELEMETRY_DISABLED: "1"
-          CLOUDFLARE_ENV: ${{ inputs.wrangler-env }}
-        run: bash -euo pipefail -c "$CMD"
-
-      - name: Upload Cloudflare Worker preview version
-        id: upload
-        if: steps.creds.outputs.configured == 'true'
-        env:
-          WRANGLER_ENV: ${{ inputs.wrangler-env }}
-          CLOUDFLARE_ENV: ${{ inputs.wrangler-env }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || inputs.cloudflare-account-id }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: |
-          ALIAS="pr-${PR_NUMBER}"
-          ARGS=(versions upload --preview-alias "$ALIAS")
-          if [ -n "$WRANGLER_ENV" ]; then
-            ARGS+=(--env "$WRANGLER_ENV")
-          fi
-          OUTPUT="$(npx --no-install wrangler "${ARGS[@]}" 2>&1 | tee /dev/stderr)"
-          ALIAS_URL="$(printf '%s\n' "$OUTPUT" | grep -oE 'https://[a-zA-Z0-9._-]+\.workers\.dev' | grep -E "https://${ALIAS}-" | head -n1 || true)"
-          PREVIEW_URL="$(printf '%s\n' "$OUTPUT" | grep -oE 'https://[a-zA-Z0-9._-]+\.workers\.dev' | head -n1 || true)"
-          FINAL_URL="${ALIAS_URL:-$PREVIEW_URL}"
-          echo "preview_url=${FINAL_URL}" >> "$GITHUB_OUTPUT"
-          if [ -n "$FINAL_URL" ]; then
-            echo "Preview available at: $FINAL_URL"
-          fi
-
-      - name: Upsert sticky PR preview comment
-        if: steps.creds.outputs.configured == 'true' && inputs.comment-pr && steps.upload.outputs.preview_url != ''
-        working-directory: .
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          PREVIEW_URL: ${{ steps.upload.outputs.preview_url }}
-          COMMIT_SHA: ${{ github.event.pull_request.head.sha }}
-          WORK_DIR: ${{ inputs.working-directory }}
-          ENV_NAME: ${{ inputs.environment }}
-        run: |
-          MARKER="<!-- cf-worker-preview:${ENV_NAME}:${WORK_DIR} -->"
-          SHORT_SHA="${COMMIT_SHA:0:7}"
-          BODY=$(printf '%s\n**Cloudflare Worker Preview Ready (%s)**\n\n- **Preview URL:** %s\n- **Commit:** `%s`\n' "$MARKER" "$ENV_NAME" "$PREVIEW_URL" "$SHORT_SHA")
-          EXISTING_ID="$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" --paginate --jq ".[] | select(.body | contains(\"${MARKER}\")) | .id" | head -n1 || true)"
-          if [ -n "$EXISTING_ID" ]; then
-            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${EXISTING_ID}" -f body="$BODY" >/dev/null
-          else
-            gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" -f body="$BODY" >/dev/null
-          fi
+          install-command: ${{ inputs.install-command }}
+          build-command: ${{ inputs.build-command }}
+          wrangler-env: ${{ inputs.wrangler-env }}
+          build-env-json: ${{ inputs.build-env-json }}
+          build-secrets-json: ${{ secrets.BUILD_SECRETS_JSON }}
+          cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          cloudflare-account-id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || inputs.cloudflare-account-id }}
+          comment-pr: ${{ inputs.comment-pr }}
+          environment-name: ${{ inputs.environment }}
+          gh-token: ${{ github.token }}

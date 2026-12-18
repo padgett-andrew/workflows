@@ -1,0 +1,60 @@
+# Reference golangci-lint v2 configuration for padgett-andrew Go repositories.
+version: "2"
+
+run:
+  timeout: 5m
+
+linters:
+  default: standard
+  enable:
+    - bodyclose
+    - contextcheck
+    - cyclop
+    - depguard
+    - errorlint
+    - exhaustive
+    - funlen
+    - gocognit
+    - gosec
+    - misspell
+    - nestif
+    - nilerr
+    - prealloc
+    - unconvert
+    - unused
+
+  settings:
+    cyclop:
+      max-complexity: 15
+    gocognit:
+      min-complexity: 20
+    funlen:
+      lines: 120
+      statements: 70
+      ignore-comments: true
+    nestif:
+      min-complexity: 5
+    exhaustive:
+      default-signifies-exhaustive: true
+    depguard:
+      rules:
+        no-deprecated-stdlib:
+          files:
+            - "$all"
+          deny:
+            - pkg: io/ioutil
+              desc: "Use os or io packages instead of deprecated io/ioutil."
+            - pkg: math/rand$
+              desc: "Use math/rand/v2 (or crypto/rand for security-sensitive values)."
+
+  exclusions:
+    rules:
+      - path: _test\.go
+        linters:
+          - cyclop
+          - funlen
+          - gocognit
+          - gosec
+          - nestif
+    paths:
+      - internal/db/sqlc

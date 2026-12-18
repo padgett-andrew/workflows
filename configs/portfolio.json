@@ -1,0 +1,127 @@
+{
+  "owner": "padgett-andrew",
+  "expectedNodeMajor": "24",
+  "expectedWorkflowsRef": "v2",
+  "expectedStandardsTag": "v2.0.0",
+  "expectedDesignTag": "v1.5.0",
+  "repos": [
+    {
+      "name": "workflows",
+      "tier": 1,
+      "stack": "tooling",
+      "usesNode": true,
+      "usesDesign": false,
+      "usesStandards": false,
+      "usesWorkflows": false,
+      "packageDirs": ["."]
+    },
+    {
+      "name": "padgett-design",
+      "tier": 1,
+      "stack": "library",
+      "usesNode": true,
+      "usesDesign": false,
+      "usesStandards": true,
+      "usesWorkflows": true,
+      "packageDirs": ["."]
+    },
+    {
+      "name": "apadgett-com",
+      "tier": 1,
+      "stack": "astro-cf",
+      "usesNode": true,
+      "usesDesign": true,
+      "usesStandards": true,
+      "usesWorkflows": true,
+      "packageDirs": ["."],
+      "health": {
+        "url": "https://apadgett.com/"
+      }
+    },
+    {
+      "name": "personal-finance",
+      "tier": 1,
+      "stack": "solid-cf",
+      "usesNode": true,
+      "usesDesign": true,
+      "usesStandards": true,
+      "usesWorkflows": true,
+      "packageDirs": ["."],
+      "health": {
+        "url": "https://finance.apadgett.com/health",
+        "expectedJsonField": "status",
+        "expectedJsonValues": "ok,healthy"
+      }
+    },
+    {
+      "name": "weather",
+      "tier": 1,
+      "stack": "solid-cf",
+      "usesNode": true,
+      "usesDesign": true,
+      "usesStandards": true,
+      "usesWorkflows": true,
+      "packageDirs": ["."],
+      "health": {
+        "url": "https://weather.apadgett.com/api/health",
+        "expectedJsonField": "status",
+        "expectedJsonValues": "ok,healthy"
+      }
+    },
+    {
+      "name": "macros",
+      "tier": 1,
+      "stack": "go-solid-cf",
+      "usesNode": true,
+      "usesDesign": true,
+      "usesStandards": true,
+      "usesWorkflows": true,
+      "packageDirs": ["frontend"],
+      "health": {
+        "url": "https://api.macros.apadgett.com/readyz",
+        "expectedJsonField": "status",
+        "expectedJsonValues": "ok,ready,healthy"
+      }
+    },
+    {
+      "name": "kantorei",
+      "tier": 1,
+      "stack": "astro-react-cf",
+      "usesNode": true,
+      "usesDesign": false,
+      "usesStandards": true,
+      "usesWorkflows": true,
+      "packageDirs": ["."]
+    },
+    {
+      "name": "decision-lab",
+      "tier": 2,
+      "stack": "python-uv",
+      "usesNode": false,
+      "usesDesign": false,
+      "usesStandards": false,
+      "usesWorkflows": true,
+      "packageDirs": []
+    },
+    {
+      "name": "padgett-server",
+      "tier": 2,
+      "stack": "ops-node",
+      "usesNode": true,
+      "usesDesign": true,
+      "usesStandards": false,
+      "usesWorkflows": true,
+      "packageDirs": ["stacks/padgett-home"]
+    },
+    {
+      "name": "homelab-ops",
+      "tier": 2,
+      "stack": "ops",
+      "usesNode": false,
+      "usesDesign": false,
+      "usesStandards": false,
+      "usesWorkflows": true,
+      "packageDirs": []
+    }
+  ]
+}

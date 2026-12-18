@@ -14,26 +14,59 @@
   "linter": {
     "enabled": true,
     "rules": {
-      "a11y": "off",
+      "preset": "recommended",
+      "a11y": {
+        "preset": "none",
+        "useButtonType": "error",
+        "useAltText": "error",
+        "useKeyWithClickEvents": "error",
+        "noStaticElementInteractions": "error",
+        "noSvgWithoutTitle": "error",
+        "useValidAnchor": "error",
+        "useSemanticElements": "off"
+      },
+      "complexity": {
+        "noExcessiveCognitiveComplexity": {
+          "level": "error",
+          "options": {
+            "maxAllowedComplexity": 20
+          }
+        },
+        "noExcessiveLinesPerFunction": {
+          "level": "error",
+          "options": {
+            "maxLines": 120,
+            "skipBlankLines": true
+          }
+        }
+      },
+      "correctness": {
+        "noUnusedImports": "error",
+        "noUnusedVariables": "error"
+      },
+      "performance": {
+        "noReExportAll": "error"
+      },
       "style": {
         "noNonNullAssertion": "off",
         "useTemplate": "off"
       },
       "suspicious": {
-        "noExplicitAny": "warn",
+        "noExplicitAny": "error",
+        "noImportCycles": "error",
         "noArrayIndexKey": "off"
-      },
-      "correctness": {
-        "noUnusedImports": "error",
-        "noUnusedVariables": "warn"
       }
     }
   },
   "overrides": [
     {
-      "includes": ["tests/**"],
+      "includes": ["tests/**", "**/*.test.*", "**/*.spec.*"],
       "linter": {
         "rules": {
+          "complexity": {
+            "noExcessiveCognitiveComplexity": "off",
+            "noExcessiveLinesPerFunction": "off"
+          },
           "suspicious": {
             "noThenProperty": "off"
           }

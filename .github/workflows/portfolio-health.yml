@@ -1,0 +1,41 @@
+name: Portfolio Health Monitor
+
+on:
+  schedule:
+    # Daily at 14:00 UTC (8:00/9:00 AM America/Chicago)
+    - cron: "0 14 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  monitor:
+    name: Health (${{ matrix.endpoint.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        endpoint:
+          - name: apadgett-com
+            url: https://apadgett.com/
+            expected_json_field: ""
+            expected_json_values: "ok,healthy"
+          - name: weather
+            url: https://weather.apadgett.com/api/health
+            expected_json_field: status
+            expected_json_values: "ok,healthy"
+          - name: personal-finance
+            url: https://finance.apadgett.com/health
+            expected_json_field: status
+            expected_json_values: "ok,healthy"
+          - name: macros-api
+            url: https://api.macros.apadgett.com/readyz
+            expected_json_field: status
+            expected_json_values: "ok,ready,healthy"
+    uses: ./.github/workflows/health-monitor.yml
+    with:
+      url: ${{ matrix.endpoint.url }}
+      expected-json-field: ${{ matrix.endpoint.expected_json_field }}
+      expected-json-values: ${{ matrix.endpoint.expected_json_values }}
+      follow-redirects: true
+      timeout-minutes: 5

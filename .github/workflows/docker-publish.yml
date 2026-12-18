@@ -1,0 +1,137 @@
+name: Docker Publish (GHCR)
+
+on:
+  workflow_call:
+    inputs:
+      image-name:
+        description: Image name under ghcr.io (e.g. padgett-andrew/macros-api or macros-api)
+        type: string
+        required: true
+      context:
+        description: Docker build context directory
+        type: string
+        required: false
+        default: "."
+      dockerfile:
+        description: Path to Dockerfile relative to repository root
+        type: string
+        required: false
+        default: "Dockerfile"
+      platforms:
+        description: Target build platforms
+        type: string
+        required: false
+        default: "linux/amd64,linux/arm64"
+      push-latest:
+        description: Also tag pushed image as latest in addition to immutable sha-<short>
+        type: boolean
+        required: false
+        default: true
+      semver-tag:
+        description: Optional explicit semver tag (e.g. 1.2.3)
+        type: string
+        required: false
+        default: ""
+      attest-provenance:
+        description: Generate signed GitHub build provenance attestation for the pushed image digest
+        type: boolean
+        required: false
+        default: true
+      timeout-minutes:
+        description: Job timeout in minutes
+        type: number
+        required: false
+        default: 20
+    outputs:
+      digest:
+        description: Digest of the published multi-arch image
+        value: ${{ jobs.publish.outputs.digest }}
+      sha-tag:
+        description: Immutable sha-<short> tag published to GHCR
+        value: ${{ jobs.publish.outputs.sha-tag }}
+
+permissions:
+  contents: read
+  packages: write
+  id-token: write
+  attestations: write
+
+jobs:
+  publish:
+    name: Build & Push GHCR (${{ inputs.image-name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+      sha-tag: ${{ steps.resolve.outputs.sha_tag }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Resolve normalized image name and tags
+        id: resolve
+        env:
+          RAW_IMAGE: ${{ inputs.image-name }}
+          REPO_OWNER: ${{ github.repository_owner }}
+          COMMIT_SHA: ${{ github.sha }}
+          PUSH_LATEST: ${{ inputs.push-latest }}
+          SEMVER_TAG: ${{ inputs.semver-tag }}
+        run: |
+          set -euo pipefail
+          if [[ "$RAW_IMAGE" == *"/"* ]]; then
+            FULL_NAME="$(printf '%s' "$RAW_IMAGE" | tr '[:upper:]' '[:lower:]')"
+          else
+            FULL_NAME="$(printf '%s/%s' "$REPO_OWNER" "$RAW_IMAGE" | tr '[:upper:]' '[:lower:]')"
+          fi
+          SHORT_SHA="${COMMIT_SHA:0:7}"
+          {
+            echo "full_image=ghcr.io/${FULL_NAME}"
+            echo "sha_tag=ghcr.io/${FULL_NAME}:sha-${SHORT_SHA}"
+            echo "meta_tags<<EOF_TAGS"
+            echo "type=sha,prefix=sha-"
+            if [ "$PUSH_LATEST" = "true" ]; then
+              echo "type=raw,value=latest"
+            fi
+            if [ -n "$SEMVER_TAG" ]; then
+              echo "type=raw,value=${SEMVER_TAG}"
+            fi
+            echo "EOF_TAGS"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ steps.resolve.outputs.full_image }}
+          tags: ${{ steps.resolve.outputs.meta_tags }}
+
+      - name: Build and push multi-arch image
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ inputs.context }}
+          file: ${{ inputs.dockerfile }}
+          platforms: ${{ inputs.platforms }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Attest build provenance
+        if: inputs.attest-provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.resolve.outputs.full_image }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true

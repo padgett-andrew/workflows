@@ -1,0 +1,62 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Shared Renovate preset for padgett-andrew repositories",
+  "extends": [
+    "config:recommended",
+    "helpers:pinGitHubActionDigests"
+  ],
+  "timezone": "America/Chicago",
+  "schedule": [
+    "before 8am on monday"
+  ],
+  "semanticCommits": "enabled",
+  "prConcurrentLimit": 5,
+  "prHourlyLimit": 2,
+  "labels": [
+    "dependencies"
+  ],
+  "packageRules": [
+    {
+      "description": "Pin Docker base image digests for reproducible container builds",
+      "matchDatasources": [
+        "docker"
+      ],
+      "pinDigests": true
+    },
+    {
+      "description": "Group internal @apadgett GitHub-tagged packages together",
+      "matchPackageNames": [
+        "@apadgett/design",
+        "@apadgett/standards"
+      ],
+      "groupName": "padgett internal packages",
+      "schedule": [
+        "at any time"
+      ]
+    },
+    {
+      "description": "Group minor and patch updates per ecosystem separately from breaking majors",
+      "matchUpdateTypes": [
+        "minor",
+        "patch",
+        "pin",
+        "digest"
+      ],
+      "excludePackageNames": [
+        "@apadgett/design",
+        "@apadgett/standards"
+      ],
+      "groupName": "{{manager}} minor & patch updates"
+    },
+    {
+      "description": "Keep major updates isolated so breaking upgrades never block routine patches",
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "labels": [
+        "dependencies",
+        "major-update"
+      ]
+    }
+  ]
+}

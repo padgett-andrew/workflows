@@ -1,0 +1,23 @@
+title = "padgett-andrew shared gitleaks configuration"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Allow explicit template placeholders and mock/test fixtures"
+regexes = [
+  '''REPLACE_WITH_[A-Z0-9_]+''',
+  '''YOUR_[A-Z0-9_]+_HERE''',
+  '''DEMO_[A-Z0-9_]+''',
+  '''EXAMPLE_[A-Z0-9_]+''',
+  '''(?i)example[-_]?secret[-_]?key''',
+  '''(?i)test[-_]?token[-_]?placeholder''',
+]
+paths = [
+  '''(^|/)\.env\.example$''',
+  '''(^|/)\.env\.template$''',
+  '''(^|/)\.dev\.vars\.example$''',
+  '''(^|/)package-lock\.json$''',
+  '''(^|/)uv\.lock$''',
+  '''(^|/)go\.sum$''',
+]

@@ -1,0 +1,147 @@
+name: Go Verify
+
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        description: Working directory containing go.mod (relative to repo root)
+        type: string
+        required: false
+        default: "."
+      go-version-file:
+        description: Path to go.mod or go-version file (relative to repo root)
+        type: string
+        required: false
+        default: "go.mod"
+      golangci-lint-version:
+        description: golangci-lint version to run
+        type: string
+        required: false
+        default: "v2.16.0"
+      run-golangci-lint:
+        description: Run golangci-lint
+        type: boolean
+        required: false
+        default: true
+      openapi-drift-command:
+        description: Optional OpenAPI drift verification command (run in working-directory)
+        type: string
+        required: false
+        default: ""
+      size-check-command:
+        description: Optional file-size check command (run from repo root)
+        type: string
+        required: false
+        default: ""
+      test-command:
+        description: Go test command
+        type: string
+        required: false
+        default: "go test -v -race ./..."
+      build-command:
+        description: Optional Go build command
+        type: string
+        required: false
+        default: ""
+      post-verify-command:
+        description: Optional post-verify command (e.g. seed idempotency check)
+        type: string
+        required: false
+        default: ""
+      run-gitleaks:
+        description: Run SHA256-verified gitleaks secret scan
+        type: boolean
+        required: false
+        default: true
+      with-postgres:
+        description: Provision a PostgreSQL 17 service container and export TEST_DATABASE_URL / DATABASE_URL
+        type: boolean
+        required: false
+        default: false
+      postgres-user:
+        description: PostgreSQL user when with-postgres is true
+        type: string
+        required: false
+        default: "postgres"
+      postgres-password:
+        description: PostgreSQL password when with-postgres is true
+        type: string
+        required: false
+        default: "postgres"
+      postgres-db:
+        description: PostgreSQL database name when with-postgres is true
+        type: string
+        required: false
+        default: "app_test"
+      timeout-minutes:
+        description: Job timeout in minutes
+        type: number
+        required: false
+        default: 15
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify Go (${{ inputs.working-directory == '.' && 'module' || inputs.working-directory }})
+    if: "!inputs.with-postgres"
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    concurrency:
+      group: go-verify-${{ github.repository }}-${{ inputs.working-directory }}-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - name: Run Go verification
+        uses: padgett-andrew/workflows/.github/actions/go-verify-core@v2
+        with:
+          working-directory: ${{ inputs.working-directory }}
+          go-version-file: ${{ inputs.go-version-file }}
+          golangci-lint-version: ${{ inputs.golangci-lint-version }}
+          run-golangci-lint: ${{ inputs.run-golangci-lint }}
+          openapi-drift-command: ${{ inputs.openapi-drift-command }}
+          size-check-command: ${{ inputs.size-check-command }}
+          test-command: ${{ inputs.test-command }}
+          build-command: ${{ inputs.build-command }}
+          post-verify-command: ${{ inputs.post-verify-command }}
+          run-gitleaks: ${{ inputs.run-gitleaks }}
+
+  verify-postgres:
+    name: Verify Go + PostgreSQL 17 (${{ inputs.working-directory == '.' && 'module' || inputs.working-directory }})
+    if: inputs.with-postgres
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    concurrency:
+      group: go-verify-${{ github.repository }}-${{ inputs.working-directory }}-${{ github.ref }}
+      cancel-in-progress: true
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: ${{ inputs.postgres-user }}
+          POSTGRES_PASSWORD: ${{ inputs.postgres-password }}
+          POSTGRES_DB: ${{ inputs.postgres-db }}
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgres://${{ inputs.postgres-user }}:${{ inputs.postgres-password }}@localhost:5432/${{ inputs.postgres-db }}?sslmode=disable
+      DATABASE_URL: postgres://${{ inputs.postgres-user }}:${{ inputs.postgres-password }}@localhost:5432/${{ inputs.postgres-db }}?sslmode=disable
+    steps:
+      - name: Run Go verification with PostgreSQL
+        uses: padgett-andrew/workflows/.github/actions/go-verify-core@v2
+        with:
+          working-directory: ${{ inputs.working-directory }}
+          go-version-file: ${{ inputs.go-version-file }}
+          golangci-lint-version: ${{ inputs.golangci-lint-version }}
+          run-golangci-lint: ${{ inputs.run-golangci-lint }}
+          openapi-drift-command: ${{ inputs.openapi-drift-command }}
+          size-check-command: ${{ inputs.size-check-command }}
+          test-command: ${{ inputs.test-command }}
+          build-command: ${{ inputs.build-command }}
+          post-verify-command: ${{ inputs.post-verify-command }}
+          run-gitleaks: ${{ inputs.run-gitleaks }}

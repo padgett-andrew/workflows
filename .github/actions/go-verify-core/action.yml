@@ -1,0 +1,106 @@
+name: Go Verification Core
+description: Shared Go verification steps (checkout, gitleaks, Go setup, golangci-lint, OpenAPI drift, size check, tests, build)
+
+inputs:
+  working-directory:
+    description: Directory containing go.mod relative to repo root
+    required: false
+    default: "."
+  go-version-file:
+    description: Path to go.mod or go-version file relative to repo root
+    required: false
+    default: "go.mod"
+  golangci-lint-version:
+    description: Version of golangci-lint to install
+    required: false
+    default: "v2.16.0"
+  run-golangci-lint:
+    description: Whether to run golangci-lint
+    required: false
+    default: "true"
+  openapi-drift-command:
+    description: Optional command verifying OpenAPI spec has no uncommitted drift
+    required: false
+    default: ""
+  size-check-command:
+    description: Optional file-size check command (run from repo root)
+    required: false
+    default: ""
+  test-command:
+    description: Go test command
+    required: false
+    default: "go test -v -race ./..."
+  build-command:
+    description: Optional Go build command
+    required: false
+    default: ""
+  post-verify-command:
+    description: Optional command to run after tests and build (e.g. seed idempotency)
+    required: false
+    default: ""
+  run-gitleaks:
+    description: Whether to run gitleaks secret scan
+    required: false
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    - name: Checkout repository
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Gitleaks secret scan
+      if: inputs.run-gitleaks == 'true'
+      uses: padgett-andrew/workflows/.github/actions/gitleaks-scan@v2
+
+    - name: Setup Go
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version-file: ${{ inputs.go-version-file }}
+        cache-dependency-path: ${{ inputs.working-directory == '.' && 'go.sum' || format('{0}/go.sum', inputs.working-directory) }}
+
+    - name: Lint with golangci-lint
+      if: inputs.run-golangci-lint == 'true'
+      uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+      with:
+        working-directory: ${{ inputs.working-directory }}
+        version: ${{ inputs.golangci-lint-version }}
+
+    - name: OpenAPI drift check
+      if: inputs.openapi-drift-command != ''
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        CMD: ${{ inputs.openapi-drift-command }}
+      run: bash -euo pipefail -c "$CMD"
+
+    - name: File size ceiling check
+      if: inputs.size-check-command != ''
+      shell: bash
+      env:
+        CMD: ${{ inputs.size-check-command }}
+      run: bash -euo pipefail -c "$CMD"
+
+    - name: Run Go tests
+      if: inputs.test-command != ''
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        CMD: ${{ inputs.test-command }}
+      run: bash -euo pipefail -c "$CMD"
+
+    - name: Build Go binaries
+      if: inputs.build-command != ''
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        CMD: ${{ inputs.build-command }}
+      run: bash -euo pipefail -c "$CMD"
+
+    - name: Post-verify checks
+      if: inputs.post-verify-command != ''
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        CMD: ${{ inputs.post-verify-command }}
+      run: bash -euo pipefail -c "$CMD"

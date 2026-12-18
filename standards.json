@@ -1,0 +1,14 @@
+{
+  "sizes": {
+    "roots": ["src", "bin", "scripts"],
+    "extensions": [".ts", ".tsx", ".js", ".mjs", ".cjs", ".astro", ".css", ".go", ".py"],
+    "targetLimit": 350,
+    "hardLimit": 400
+  },
+  "hygiene": {
+    "nodeVersionFile": ".node-version"
+  },
+  "docs": {
+    "files": ["AGENTS.md", "ARCHITECTURE.md"]
+  }
+}

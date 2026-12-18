@@ -1,0 +1,27 @@
+# Architecture (`ARCHITECTURE.md`)
+
+## 1. Dual-Use Control Plane
+`padgett-andrew/workflows` serves two roles in lockstep without creating a third shared repository:
+1. **GitHub Actions Reusable Workflows & Composite Actions (`@v2`):** CI, preview, atomic deploy/rollback, Docker/GHCR publishing, ops validation, and portfolio monitoring under `.github/workflows/` and `.github/actions/`.
+2. **Installable Standards Package (`@apadgett/standards`):** Shared lint, TypeScript, dependency-cruiser, Ruff, golangci-lint, gitleaks, and Renovate presets plus the `padgett-check` CLI installed via `github:padgett-andrew/workflows#v2.0.0` (with `.npmrc` `allow-git=root`).
+
+## 2. Package Layout & Boundaries
+
+| Path | Responsibility | Constraints |
+| :--- | :--- | :--- |
+| `biome-manifest.json` | Biome `>=2.6` config manifest exposed via `exports["."].biome` | Must stay compatible with `exports["./biome"]` |
+| `configs/` | Shared presets (`biome`, `tsconfig`, `eslint-solid`, `depcruise`, `ruff`, `golangci`, `gitleaks`, `renovate`, `portfolio.json`) | Pure declarative configs or zero-dep factories |
+| `bin/padgett-check.mjs` | Thin CLI argument parser and exit-code/annotation adapter | No check logic; delegates to `src/check/` |
+| `src/check/` | Modular fitness checkers (`sizes`, `hygiene`, `docs`, `migrations`, `config`, `format`, `glob`) | Node built-ins only; every module `<= 350` lines |
+| `.github/actions/` | Reusable composite actions (`cf-preview-core`, `check-sizes`, `gitleaks-scan`, `go-verify-core`) | SHA-pinned actions; SHA256-verified binaries |
+| `.github/workflows/` | Reusable stack workflows (`cf-*`, `go-verify`, `docker-publish`, `python-verify`, `ops-verify`, `health-monitor`) + self-CI & portfolio monitors | Must pass `actionlint` + `shellcheck` with 0 errors |
+| `scripts/portfolio-audit.mjs` | Cross-repo drift auditor reading `configs/portfolio.json` | Read-only `gh api` queries |
+| `templates/` | Canonical `AGENTS.md`, `ARCHITECTURE.md`, ADR, and `<1s` `pre-commit` hook | Kept concise to minimize context bloat |
+
+## 3. Package Export Topology
+Node.js prohibits mixing top-level condition keys (`"biome"`) with subpath keys (`"./check"`) inside `package.json#exports`. Therefore `"."` exposes `{ "biome": "./biome-manifest.json", "default": "./src/check/index.mjs" }` alongside explicit subpath exports (`./biome`, `./biome-worker`, `./tsconfig/*`, `./eslint-solid`, `./depcruise`, `./check`). This works simultaneously in Node ESM and Biome `2.6.11` (for both `@apadgett/standards/configs/base` and legacy `@apadgett/standards/biome`).
+
+## 4. Release & Tagging Model
+- Immutable semver tags (`v2.0.0`, `v2.1.0`) pin consumer `package.json` `@apadgett/standards` installs.
+- Floating major tag (`v2`) tracks the latest compatible `v2.x.y` commit for workflow `uses:` references.
+- `.github/workflows/ci.yml` gates every PR and push to `main`.

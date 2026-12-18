@@ -1,0 +1,66 @@
+{
+  "name": "@apadgett/standards",
+  "version": "2.0.0",
+  "description": "Shared engineering standards, lint/typecheck/architecture presets, fitness CLI, and reusable GitHub Actions workflows for padgett-andrew repositories.",
+  "type": "module",
+  "private": false,
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/padgett-andrew/workflows.git"
+  },
+  "keywords": [
+    "biome-plugin",
+    "standards",
+    "github-actions",
+    "typescript",
+    "solidjs"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "padgett-check": "./bin/padgett-check.mjs"
+  },
+  "files": [
+    "biome-manifest.json",
+    "bin",
+    "configs",
+    "src",
+    "templates",
+    "README.md"
+  ],
+  "exports": {
+    ".": {
+      "biome": "./biome-manifest.json",
+      "default": "./src/check/index.mjs"
+    },
+    "./biome": "./configs/biome.base.json",
+    "./biome-worker": "./configs/biome-worker.json",
+    "./tsconfig/base": "./configs/tsconfig.base.json",
+    "./tsconfig/solid": "./configs/tsconfig.solid.json",
+    "./tsconfig/astro": "./configs/tsconfig.astro.json",
+    "./eslint-solid": "./configs/eslint-solid.config.mjs",
+    "./depcruise": "./configs/depcruise.base.cjs",
+    "./check": "./src/check/index.mjs"
+  },
+  "scripts": {
+    "check:standards": "node bin/padgett-check.mjs --all",
+    "test": "node --test tests/*.test.mjs",
+    "verify": "npm run check:standards && npm test"
+  },
+  "peerDependencies": {
+    "@biomejs/biome": "^2.6.0",
+    "@typescript-eslint/parser": "^8.0.0",
+    "dependency-cruiser": "^16.0.0 || ^17.0.0",
+    "eslint": "^9.0.0 || ^10.0.0",
+    "eslint-plugin-solid": "^0.20.0"
+  },
+  "peerDependenciesMeta": {
+    "@biomejs/biome": { "optional": true },
+    "@typescript-eslint/parser": { "optional": true },
+    "dependency-cruiser": { "optional": true },
+    "eslint": { "optional": true },
+    "eslint-plugin-solid": { "optional": true }
+  }
+}

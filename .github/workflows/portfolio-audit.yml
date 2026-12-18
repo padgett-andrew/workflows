@@ -1,0 +1,54 @@
+name: Portfolio Drift Audit
+
+on:
+  schedule:
+    # Weekly on Monday at 14:30 UTC
+    - cron: "30 14 * * 1"
+  workflow_dispatch:
+    inputs:
+      create-issue:
+        description: Create or update a sticky drift summary issue if drift is detected
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  audit:
+    name: Audit Portfolio Standards Drift
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout workflows repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+
+      - name: Run portfolio drift audit
+        id: audit
+        env:
+          GH_TOKEN: ${{ secrets.PORTFOLIO_AUDIT_TOKEN || github.token }}
+          AUDIT_REPORT_FILE: ${{ runner.temp }}/portfolio-audit.md
+        run: node scripts/portfolio-audit.mjs configs/portfolio.json
+
+      - name: Upsert sticky drift summary issue
+        if: steps.audit.outputs.has_drift == 'true' && (github.event_name == 'schedule' || inputs.create-issue)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AUDIT_REPORT_FILE: ${{ runner.temp }}/portfolio-audit.md
+        run: |
+          set -euo pipefail
+          TITLE="Portfolio Standards Drift Audit"
+          BODY="$(cat "$AUDIT_REPORT_FILE")"
+          EXISTING_NUM="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "$TITLE in:title" --json number,title --jq ".[] | select(.title == \"${TITLE}\") | .number" | head -n1 || true)"
+          if [ -n "$EXISTING_NUM" ]; then
+            gh issue edit "$EXISTING_NUM" --repo "$GITHUB_REPOSITORY" --body "$BODY"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body "$BODY"
+          fi

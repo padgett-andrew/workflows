@@ -1,0 +1,26 @@
+# Repository Engineering Standards (`AGENTS.md`)
+
+`padgett-andrew/workflows` is the shared control plane for my portfolio: reusable GitHub Actions workflows (`@v2`) plus the zero-dependency `@apadgett/standards` npm package (`github:padgett-andrew/workflows#v2.0.0`).
+
+## 1. Non-Negotiable Invariants
+- **Public Control Plane:** This repo is public so private repos can call workflows and install presets without npm tokens. Never commit secrets, personal PII, or internal LAN hostnames.
+- **SHA-Pinned Actions:** Every third-party `uses:` in `.github/workflows/` and `.github/actions/` must pin a full 40-char commit SHA with a trailing `# vX.Y.Z` comment.
+- **Zero-Dependency Runtime:** `bin/padgett-check.mjs` and `src/check/` must use Node.js built-ins only (`node:*`) and keep every module under `400` lines (`500` hard ceiling).
+- **Backward Compatibility:** Preserve existing `workflow_call` inputs when evolving `@v2`; never break callers silently.
+- **Empirical Verification:** Validate `biome-manifest.json` and `configs/biome.base.json` against real Biome `2.6.11` and lint all workflows with `actionlint` + `shellcheck`.
+
+## 2. Canonical Verification
+Run and pass before committing or tagging (Node 24 per `.node-version`):
+
+```bash
+npm run verify
+```
+
+Which executes `npm run check:standards` (`node bin/padgett-check.mjs --all`) and `npm test` (`node --test tests/*.test.mjs`). CI in `.github/workflows/ci.yml` additionally runs `actionlint`, `shellcheck`, `gitleaks`, and Biome `2.6.11` resolution checks.
+
+## 3. Repository Map
+- Architecture & package exports: `ARCHITECTURE.md`
+- Shared presets: `configs/` and `biome-manifest.json`
+- Fitness CLI: `bin/padgett-check.mjs` and `src/check/`
+- Reusable workflows & actions: `.github/workflows/` and `.github/actions/`
+- Governance templates: `templates/`

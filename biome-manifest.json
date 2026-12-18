@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "configs": [
+    { "base": "./configs/biome.base.json" },
+    { "worker": "./configs/biome-worker.json" }
+  ]
+}

@@ -65,16 +65,17 @@ jobs:
                 echo "Health check passed."
                 exit 0
               fi
-              if node -e '
-                const data = JSON.parse(process.argv[1]);
-                const field = process.argv[2];
-                const allowed = process.argv[3].split(",").map((s) => s.trim()).filter(Boolean);
+              if PAYLOAD="$PAYLOAD" node <<'EOF'
+                const data = JSON.parse(process.env.PAYLOAD);
+                const field = process.env.EXPECTED_FIELD;
+                const allowed = process.env.EXPECTED_VALUES.split(",").map((s) => s.trim()).filter(Boolean);
                 const actual = field.split(".").reduce((acc, key) => (acc && typeof acc === "object" ? acc[key] : undefined), data);
                 if (!allowed.includes(String(actual))) {
                   console.error(`Unexpected ${field}=${actual} (expected one of: ${allowed.join(", ")})`);
                   process.exit(1);
                 }
-              ' "$PAYLOAD" "$EXPECTED_FIELD" "$EXPECTED_VALUES"; then
+          EOF
+              then
                 echo "Health check passed ($EXPECTED_FIELD verified)."
                 exit 0
               fi
