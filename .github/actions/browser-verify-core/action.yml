@@ -1,0 +1,137 @@
+name: Browser & Security Header Verification Core
+description: Composite action running live HTTP security header checks and Playwright + axe-core WCAG 2.1 AA browser checks
+
+inputs:
+  target-url:
+    description: Live URL to verify (e.g. Cloudflare Worker PR preview URL)
+    required: true
+  check-headers:
+    description: Run live HTTP security header and HTML sanity checks against target-url
+    required: false
+    default: "true"
+  require-csp:
+    description: Require an enforcing Content-Security-Policy header when check-headers is true
+    required: false
+    default: "true"
+  require-hsts:
+    description: Require Strict-Transport-Security with positive max-age when check-headers is true
+    required: false
+    default: "true"
+  require-coop:
+    description: Require Cross-Origin-Opener-Policy header when check-headers is true
+    required: false
+    default: "false"
+  require-permissions-policy:
+    description: Require Permissions-Policy header when check-headers is true
+    required: false
+    default: "false"
+  playwright-command:
+    description: Optional custom Playwright test command in the caller repository
+    required: false
+    default: ""
+  axe-paths:
+    description: Comma-separated paths on target-url to verify (default /)
+    required: false
+    default: "/"
+  working-directory:
+    description: Working directory for Node/Playwright commands when playwright-command is set
+    required: false
+    default: "."
+  node-version:
+    description: Node.js version to install on the runner
+    required: false
+    default: "24"
+  install-command:
+    description: Dependency install command when playwright-command is set
+    required: false
+    default: "npm ci"
+
+runs:
+  using: composite
+  steps:
+    - name: Checkout repository
+      if: inputs.playwright-command != ''
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Setup Node.js (standalone)
+      if: inputs.playwright-command == ''
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: ${{ inputs.node-version }}
+
+    - name: Setup Node.js (repository cache)
+      if: inputs.playwright-command != ''
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: ${{ inputs.node-version }}
+        cache: npm
+        cache-dependency-path: ${{ inputs.working-directory == '.' && 'package-lock.json' || format('{0}/package-lock.json', inputs.working-directory) }}
+
+    - name: Live HTTP security header & HTML sanity check
+      if: inputs.check-headers == 'true'
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        TARGET_URL: ${{ inputs.target-url }}
+        AXE_PATHS: ${{ inputs.axe-paths }}
+        REQUIRE_CSP: ${{ inputs.require-csp }}
+        REQUIRE_HSTS: ${{ inputs.require-hsts }}
+        REQUIRE_COOP: ${{ inputs.require-coop }}
+        REQUIRE_PERMISSIONS_POLICY: ${{ inputs.require-permissions-policy }}
+      run: |
+        set -euo pipefail
+        node "${ACTION_PATH}/../../../scripts/check-live-headers.mjs"
+
+    - name: Install Playwright and axe-core audit tools
+      if: inputs.playwright-command == ''
+      shell: bash
+      env:
+        TOOLS_DIR: ${{ runner.temp }}/browser-verify-tools
+      run: |
+        set -euo pipefail
+        mkdir -p "$TOOLS_DIR"
+        if [ ! -f "${TOOLS_DIR}/package.json" ]; then
+          npm --prefix "$TOOLS_DIR" init -y >/dev/null
+        fi
+        npm --prefix "$TOOLS_DIR" install --no-audit --no-fund playwright@1 @axe-core/playwright@4
+        "${TOOLS_DIR}/node_modules/.bin/playwright" install --with-deps chromium
+
+    - name: Run Playwright + axe-core desktop & mobile audit
+      if: inputs.playwright-command == ''
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        TOOLS_DIR: ${{ runner.temp }}/browser-verify-tools
+        TARGET_URL: ${{ inputs.target-url }}
+        AXE_PATHS: ${{ inputs.axe-paths }}
+      run: |
+        set -euo pipefail
+        node "${ACTION_PATH}/../../../scripts/run-browser-audit.mjs"
+
+    - name: Install repository dependencies
+      if: inputs.playwright-command != ''
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        CMD: ${{ inputs.install-command }}
+      run: bash -euo pipefail -c "$CMD"
+
+    - name: Install Playwright Chromium browser
+      if: inputs.playwright-command != ''
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: |
+        set -euo pipefail
+        npx --no-install playwright install --with-deps chromium
+
+    - name: Run repository Playwright command
+      if: inputs.playwright-command != ''
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        CMD: ${{ inputs.playwright-command }}
+        TARGET_URL: ${{ inputs.target-url }}
+        PLAYWRIGHT_BASE_URL: ${{ inputs.target-url }}
+        BASE_URL: ${{ inputs.target-url }}
+        AXE_PATHS: ${{ inputs.axe-paths }}
+      run: bash -euo pipefail -c "$CMD"

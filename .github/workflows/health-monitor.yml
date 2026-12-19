@@ -27,6 +27,18 @@ on:
         type: number
         required: false
         default: 5
+      service-name:
+        description: Optional human-readable service label for alert notifications (defaults to url)
+        type: string
+        required: false
+        default: ""
+    secrets:
+      ALERT_WEBHOOK_URL:
+        description: Optional webhook or ntfy topic URL notified via HTTP POST when a health check fails
+        required: false
+      ALERT_WEBHOOK_TOKEN:
+        description: Optional bearer token sent via Authorization header to ALERT_WEBHOOK_URL
+        required: false
 
 permissions:
   contents: read
@@ -38,6 +50,7 @@ jobs:
     timeout-minutes: ${{ inputs.timeout-minutes }}
     steps:
       - name: Check health endpoint
+        id: probe
         env:
           HEALTH_URL: ${{ inputs.url }}
           EXPECTED_FIELD: ${{ inputs.expected-json-field }}
@@ -62,6 +75,7 @@ jobs:
 
             if [ "$STATUS" = "200" ]; then
               if [ -z "$EXPECTED_FIELD" ]; then
+                echo "last_status=200" >> "$GITHUB_OUTPUT"
                 echo "Health check passed."
                 exit 0
               fi
@@ -77,6 +91,7 @@ jobs:
                 }
           EOF
               then
+                echo "last_status=200" >> "$GITHUB_OUTPUT"
                 echo "Health check passed ($EXPECTED_FIELD verified)."
                 exit 0
               fi
@@ -88,5 +103,39 @@ jobs:
             fi
           done
 
+          echo "last_status=${STATUS:-000}" >> "$GITHUB_OUTPUT"
           echo "::error title=Health Check Failed::Health endpoint $HEALTH_URL failed after 3 attempts (last HTTP status: ${STATUS:-000})."
           exit 1
+
+      - name: Notify alert webhook on failure
+        if: failure()
+        env:
+          ALERT_WEBHOOK_URL: ${{ secrets.ALERT_WEBHOOK_URL }}
+          ALERT_WEBHOOK_TOKEN: ${{ secrets.ALERT_WEBHOOK_TOKEN }}
+          SERVICE_NAME: ${{ inputs.service-name }}
+          HEALTH_URL: ${{ inputs.url }}
+          LAST_STATUS: ${{ steps.probe.outputs.last_status }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if [ -z "$ALERT_WEBHOOK_URL" ]; then
+            exit 0
+          fi
+          LABEL="${SERVICE_NAME:-$HEALTH_URL}"
+          TITLE="Health check failed: ${LABEL}"
+          BODY="Endpoint ${HEALTH_URL} failed after 3 attempts (last HTTP status: ${LAST_STATUS:-000}). Run: ${RUN_URL}"
+          CURL_ARGS=(
+            -fsS
+            --max-time 10
+            -H "Title: ${TITLE}"
+            -H "Priority: high"
+            -H "Tags: rotating_light"
+            -H "Click: ${RUN_URL}"
+            -d "${BODY}"
+          )
+          if [ -n "$ALERT_WEBHOOK_TOKEN" ]; then
+            CURL_ARGS+=(-H "Authorization: Bearer ${ALERT_WEBHOOK_TOKEN}")
+          fi
+          if ! curl "${CURL_ARGS[@]}" "$ALERT_WEBHOOK_URL" >/dev/null 2>&1; then
+            echo "::warning::Failed to deliver health alert webhook notification."
+          fi

@@ -74,6 +74,7 @@ describe("GitHub Actions workflows & composite actions invariants", () => {
 
     const wfNames = workflowFiles.map((f) => path.basename(f));
     for (const expected of [
+      "browser-verify.yml",
       "cf-deploy.yml",
       "cf-preview.yml",
       "cf-verify.yml",
@@ -92,6 +93,7 @@ describe("GitHub Actions workflows & composite actions invariants", () => {
     const actionNames = actionFiles.map((f) => path.basename(path.dirname(f)));
     for (const expected of [
       "actionlint-scan",
+      "browser-verify-core",
       "cf-preview-core",
       "check-sizes",
       "gitleaks-scan",
@@ -123,6 +125,7 @@ describe("GitHub Actions workflows & composite actions invariants", () => {
     }
 
     for (const name of [
+      "browser-verify.yml",
       "cf-deploy.yml",
       "cf-preview.yml",
       "cf-verify.yml",
@@ -139,7 +142,7 @@ describe("GitHub Actions workflows & composite actions invariants", () => {
     }
   });
 
-  it("keeps cf-preview.yml DRY via cf-preview-core and check-sizes delegating to padgett-check", () => {
+  it("keeps cf-preview.yml and browser-verify.yml DRY via composite actions and exposes preview-url", () => {
     const preview = fs.readFileSync(path.join(WORKFLOWS_DIR, "cf-preview.yml"), "utf8");
     assert.ok(preview.includes("padgett-andrew/workflows/.github/actions/cf-preview-core@v2"));
     assert.equal(preview.includes("npx --no-install wrangler"), false);
@@ -148,12 +151,34 @@ describe("GitHub Actions workflows & composite actions invariants", () => {
       preview,
       /group: cf-preview-\$\{\{ github\.repository \}\}-\$\{\{ inputs\.working-directory \}\}-\$\{\{ inputs\.environment \}\}/
     );
+    assert.match(
+      preview,
+      /value:\s*\$\{\{\s*jobs\.preview\.outputs\.preview-url\s*\|\|\s*jobs\.preview-env\.outputs\.preview-url\s*\}\}/
+    );
+
+    const previewCore = fs.readFileSync(
+      path.join(ACTIONS_DIR, "cf-preview-core/action.yml"),
+      "utf8"
+    );
+    assert.match(previewCore, /^outputs:\s*$/m);
+    assert.match(previewCore, /value:\s*\$\{\{\s*steps\.upload\.outputs\.preview_url\s*\}\}/);
+
+    const browserVerify = fs.readFileSync(path.join(WORKFLOWS_DIR, "browser-verify.yml"), "utf8");
+    assert.ok(
+      browserVerify.includes("padgett-andrew/workflows/.github/actions/browser-verify-core@v2")
+    );
+    const browserCore = fs.readFileSync(
+      path.join(ACTIONS_DIR, "browser-verify-core/action.yml"),
+      "utf8"
+    );
+    assert.ok(browserCore.includes("scripts/check-live-headers.mjs"));
+    assert.ok(browserCore.includes("scripts/run-browser-audit.mjs"));
 
     const checkSizes = fs.readFileSync(path.join(ACTIONS_DIR, "check-sizes/action.yml"), "utf8");
     assert.ok(checkSizes.includes("bin/padgett-check.mjs"));
   });
 
-  it("hardens cf-deploy.yml, docker-publish.yml, go-verify.yml, ops-verify.yml, portfolio-health.yml, and portfolio-audit.yml", () => {
+  it("hardens cf-deploy.yml, docker-publish.yml, go-verify.yml, ops-verify.yml, health-monitor.yml, portfolio-health.yml, and portfolio-audit.yml", () => {
     const deploy = fs.readFileSync(path.join(WORKFLOWS_DIR, "cf-deploy.yml"), "utf8");
     assert.ok(deploy.includes('crypto.randomBytes(16).toString("hex")'));
     assert.ok(deploy.includes("str.split(/\\r?\\n/)"));
@@ -201,6 +226,11 @@ describe("GitHub Actions workflows & composite actions invariants", () => {
     );
     assert.ok(actionlintScan.includes('"$ACTIONLINT_BIN" "${FILES[@]}"'));
 
+    const healthMonitor = fs.readFileSync(path.join(WORKFLOWS_DIR, "health-monitor.yml"), "utf8");
+    assert.ok(healthMonitor.includes("ALERT_WEBHOOK_URL"));
+    assert.ok(healthMonitor.includes("ALERT_WEBHOOK_TOKEN"));
+    assert.match(healthMonitor, /if:\s*failure\(\)/);
+
     const portfolioHealth = fs.readFileSync(
       path.join(WORKFLOWS_DIR, "portfolio-health.yml"),
       "utf8"
@@ -211,6 +241,7 @@ describe("GitHub Actions workflows & composite actions invariants", () => {
       "portfolio-health.yml must drive endpoints from configs/portfolio.json rather than hardcoding URLs"
     );
     assert.ok(portfolioHealth.includes("--health-matrix configs/portfolio.json"));
+    assert.ok(portfolioHealth.includes("ALERT_WEBHOOK_URL"));
 
     const portfolioAudit = fs.readFileSync(path.join(WORKFLOWS_DIR, "portfolio-audit.yml"), "utf8");
     assert.ok(portfolioAudit.includes("gh issue close"));
@@ -218,6 +249,22 @@ describe("GitHub Actions workflows & composite actions invariants", () => {
 
   it("preserves backward-compatible v2 workflow_call input/secret/output contracts", () => {
     const expectedContracts = {
+      "browser-verify.yml": {
+        inputs: [
+          "axe-paths",
+          "check-headers",
+          "install-command",
+          "node-version",
+          "playwright-command",
+          "require-coop",
+          "require-csp",
+          "require-hsts",
+          "require-permissions-policy",
+          "target-url",
+          "timeout-minutes",
+          "working-directory",
+        ],
+      },
       "cf-verify.yml": {
         inputs: [
           "build-command",
@@ -250,6 +297,7 @@ describe("GitHub Actions workflows & composite actions invariants", () => {
           "working-directory",
           "wrangler-env",
         ],
+        outputs: ["preview-url"],
         secrets: ["BUILD_SECRETS_JSON", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN"],
       },
       "cf-deploy.yml": {
@@ -349,9 +397,11 @@ describe("GitHub Actions workflows & composite actions invariants", () => {
           "expected-json-field",
           "expected-json-values",
           "follow-redirects",
+          "service-name",
           "timeout-minutes",
           "url",
         ],
+        secrets: ["ALERT_WEBHOOK_TOKEN", "ALERT_WEBHOOK_URL"],
       },
     };
 
