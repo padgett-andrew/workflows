@@ -48,10 +48,10 @@ describe("shared config presets & package manifest", () => {
     );
     const nodeVersion = fs.readFileSync(path.join(REPO_ROOT, ".node-version"), "utf8").trim();
 
-    assert.equal(pkg.version, "2.1.0");
+    assert.equal(pkg.version, "2.2.0");
     assert.equal(portfolio.expectedStandardsTag, `v${pkg.version}`);
     assert.equal(portfolio.expectedNodeMajor, nodeVersion);
-    assert.equal(portfolio.expectedDesignTag, "v1.6.0");
+    assert.equal(portfolio.expectedDesignTag, "v1.7.0");
     assert.match(pkg.peerDependencies["dependency-cruiser"], /\^18\.0\.0/);
   });
 
@@ -278,7 +278,7 @@ describe("shared config presets & package manifest", () => {
       "https://macros.apadgett.com/"
     );
 
-    assert.equal(extractTag("github:padgett-andrew/workflows#v2.1.0"), "v2.1.0");
+    assert.equal(extractTag("github:padgett-andrew/workflows#v2.2.0"), "v2.2.0");
     assert.deepEqual(
       extractWorkflowRefs(
         [
@@ -319,7 +319,7 @@ describe("shared config presets & package manifest", () => {
           return {
             status: "ok",
             content: JSON.stringify({
-              devDependencies: { "@apadgett/standards": "github:padgett-andrew/workflows#v2.1.0" },
+              devDependencies: { "@apadgett/standards": "github:padgett-andrew/workflows#v2.2.0" },
             }),
           };
         }
@@ -327,7 +327,7 @@ describe("shared config presets & package manifest", () => {
           return {
             status: "ok",
             content: JSON.stringify({
-              devDependencies: { "@apadgett/standards": "github:padgett-andrew/workflows#v2.0.0" },
+              devDependencies: { "@apadgett/standards": "github:padgett-andrew/workflows#v2.1.0" },
             }),
           };
         }
@@ -350,7 +350,7 @@ describe("shared config presets & package manifest", () => {
       "@apadgett/standards",
       mockClient
     );
-    assert.deepEqual(depTags.tags, ["v2.0.0", "v2.1.0"]);
+    assert.deepEqual(depTags.tags, ["v2.1.0", "v2.2.0"]);
 
     const row = auditRepo(manifest, multiDirRepo, mockClient);
     assert.equal(row.drifted, true);

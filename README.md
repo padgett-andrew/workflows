@@ -13,7 +13,7 @@ Ensure `.npmrc` includes `allow-git=root` (required by npm 12+ on Node 24 for Gi
 ```json
 {
   "devDependencies": {
-    "@apadgett/standards": "github:padgett-andrew/workflows#v2.1.0"
+    "@apadgett/standards": "github:padgett-andrew/workflows#v2.2.0"
   }
 }
 ```
@@ -52,7 +52,7 @@ Every failure prints self-remediating output:
 | `.github/workflows/cf-verify.yml@v2` | Case-insensitive forbidden-file guard, SHA256-verified `gitleaks`, Node setup, unified `verify-command` (or granular lint/typecheck/sizes/build/test/dry-run). |
 | `.github/workflows/cf-preview.yml@v2` | Uploads PR previews (`pr-<N>`), exports `outputs.preview-url`, and maintains a sticky PR comment via shared `cf-preview-core`. |
 | `.github/workflows/browser-verify.yml@v2` | Verifies live/preview URLs via HTTP security header & HTML sanity checks plus desktop (`1280x800`) & mobile (`390x844`) Playwright + `@axe-core/playwright` WCAG 2.1 AA audits (or custom `playwright-command`). |
-| `.github/workflows/cf-deploy.yml@v2` | Credential check, optional `pre-deploy-command`, scoped build secrets, optional `sync-secrets`/`wrangler-config`, atomic `wrangler deploy --secrets-file`, smoke check + auto-rollback. |
+| `.github/workflows/cf-deploy.yml@v2` | Credential check, optional `pre-deploy-command`, scoped build secrets, optional `DOPPLER_TOKEN` secret fetching, `sync-secrets`/`wrangler-config`, atomic `wrangler deploy --secrets-file`, smoke check + auto-rollback. |
 | `.github/workflows/go-verify.yml@v2` | `gitleaks`, Go setup, pinned `golangci-lint`, OpenAPI drift, size check, `-race` tests, optional digest-pinned PostgreSQL 17 service container via `go-verify-core`. |
 | `.github/workflows/docker-publish.yml@v2` | Multi-arch (`linux/amd64,linux/arm64`) GHCR build & push (`sha-<short>`, optional `latest`/semver), scoped GHA cache, and provenance attestation on public repos. |
 | `.github/workflows/python-verify.yml@v2` | `gitleaks`, `setup-uv` with scoped lockfile cache, `ruff check`, `ruff format --check`, optional `import-linter`, size check, `pytest`. |
@@ -90,9 +90,9 @@ Web apps consuming `@apadgett/design` can expose its bundled skills (including `
 3. Tag, move floating `v2`, and publish a GitHub Release:
 
 ```bash
-git tag -a v2.1.0 -m "v2.1.0"
-git tag -f v2 v2.1.0
-git push origin main v2.1.0
-git push -f origin v2
-gh release create v2.1.0 --title "v2.1.0" --generate-notes
+git tag -a v2.2.0 -m "v2.2.0"
+git tag -fa v2 -m "v2 — v2.2.0"
+git push origin main v2.2.0
+git push --force origin refs/tags/v2
+gh release create v2.2.0 --title "v2.2.0" --generate-notes
 ```

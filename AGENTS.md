@@ -1,6 +1,6 @@
 # Repository Engineering Standards (`AGENTS.md`)
 
-`padgett-andrew/workflows` is the shared control plane for my portfolio: reusable GitHub Actions workflows (`@v2`) plus the zero-dependency `@apadgett/standards` npm package (`github:padgett-andrew/workflows#v2.1.0`).
+`padgett-andrew/workflows` is the shared control plane for my portfolio: reusable GitHub Actions workflows (`@v2`) plus the zero-dependency `@apadgett/standards` npm package (`github:padgett-andrew/workflows#v2.2.0`).
 
 ## 1. Non-Negotiable Invariants
 - **Public Control Plane:** This repo is public so private repos can call workflows and install presets without npm tokens. Never commit secrets, personal PII, or internal LAN hostnames.
