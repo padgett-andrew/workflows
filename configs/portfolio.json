@@ -2,8 +2,8 @@
   "owner": "padgett-andrew",
   "expectedNodeMajor": "24",
   "expectedWorkflowsRef": "v2",
-  "expectedStandardsTag": "v2.1.0",
-  "expectedDesignTag": "v1.6.0",
+  "expectedStandardsTag": "v2.2.0",
+  "expectedDesignTag": "v1.7.0",
   "repos": [
     {
       "name": "workflows",
