@@ -20,7 +20,7 @@ const VALID_REFERRER_POLICIES = new Set([
   "strict-origin",
   "strict-origin-when-cross-origin",
 ]);
-const HSTS_MAX_AGE_RE = /(?:^|;)\s*max-age\s*=\s*(\d+)\b/i;
+const HSTS_MAX_AGE_RE = /(?:^|;)\s*max-age\s*=\s*(?:"(\d+)"|(\d+))(?:\s*;|\s*$)/i;
 
 export function parseBooleanFlag(value, defaultValue = false) {
   if (typeof value === "boolean") return value;
@@ -33,9 +33,7 @@ export function parseBooleanFlag(value, defaultValue = false) {
 
 export function resolveTargetUrls(targetUrl, pathsCsv = "/") {
   const rawTarget = String(targetUrl ?? "").trim();
-  if (!rawTarget) {
-    throw new Error("TARGET_URL is required");
-  }
+  if (!rawTarget) throw new Error("TARGET_URL is required");
   let base;
   try {
     base = new URL(rawTarget);
@@ -53,9 +51,7 @@ export function resolveTargetUrls(targetUrl, pathsCsv = "/") {
         .map((p) => p.trim())
         .filter(Boolean);
 
-  if (rawPaths.length === 0) {
-    return [base.href];
-  }
+  if (rawPaths.length === 0) return [base.href];
   if (rawPaths.length === 1 && rawPaths[0] === "/" && (base.pathname !== "/" || base.search)) {
     return [base.href];
   }
@@ -92,11 +88,17 @@ function readHeader(headers, name) {
 export function hasFrameAncestorsDirective(cspValue) {
   if (!cspValue) return false;
   return String(cspValue)
-    .split(";")
-    .some((directive) => {
-      const tokens = directive.trim().split(/\s+/).filter(Boolean);
-      return tokens.length >= 2 && tokens[0].toLowerCase() === "frame-ancestors";
-    });
+    .split(",")
+    .some((policy) =>
+      policy.split(";").some((directive) => {
+        const tokens = directive.trim().split(/\s+/).filter(Boolean);
+        return (
+          tokens.length >= 2 &&
+          tokens[0].toLowerCase() === "frame-ancestors" &&
+          !tokens.slice(1).includes("*")
+        );
+      })
+    );
 }
 
 function checkClickjackingHeaders(xFrame, csp, errors) {
@@ -114,17 +116,17 @@ function checkClickjackingHeaders(xFrame, csp, errors) {
 
 function checkOptionalHeaders(headers, options, errors) {
   const csp = readHeader(headers, "content-security-policy");
-  if (options.requireCsp !== false) {
-    if (!csp || !/[a-z-]+\s+\S+/i.test(csp)) {
-      errors.push("Missing enforcing Content-Security-Policy header");
-    }
+  if (options.requireCsp !== false && (!csp || !/[a-z-]+\s+\S+/i.test(csp))) {
+    errors.push("Missing enforcing Content-Security-Policy header");
   }
 
   if (options.requireHsts !== false) {
     const hsts = readHeader(headers, "strict-transport-security");
-    const match = HSTS_MAX_AGE_RE.exec(hsts);
-    const maxAge = match ? Number.parseInt(match[1], 10) : 0;
-    if (!hsts || !Number.isFinite(maxAge) || maxAge <= 0) {
+    const firstHsts = hsts.split(",")[0].trim();
+    const match = HSTS_MAX_AGE_RE.exec(firstHsts);
+    const rawMaxAge = match?.[1] ?? match?.[2];
+    const maxAge = rawMaxAge ? Number.parseInt(rawMaxAge, 10) : 0;
+    if (!firstHsts || !Number.isFinite(maxAge) || maxAge <= 0) {
       errors.push(
         `Missing or invalid Strict-Transport-Security header (got "${hsts || "<missing>"}")`
       );
@@ -132,19 +134,17 @@ function checkOptionalHeaders(headers, options, errors) {
   }
 
   if (options.requireCoop === true) {
-    const coop = readHeader(headers, "cross-origin-opener-policy").toLowerCase();
+    const rawCoop = readHeader(headers, "cross-origin-opener-policy");
+    const coop = rawCoop.split(";")[0].trim().toLowerCase();
     if (!VALID_COOP_VALUES.has(coop)) {
       errors.push(
-        `Missing or weak Cross-Origin-Opener-Policy header (got "${coop || "<missing>"}")`
+        `Missing or weak Cross-Origin-Opener-Policy header (got "${rawCoop || "<missing>"}")`
       );
     }
   }
 
-  if (options.requirePermissionsPolicy === true) {
-    const pp = readHeader(headers, "permissions-policy");
-    if (!pp) {
-      errors.push("Missing Permissions-Policy header");
-    }
+  if (options.requirePermissionsPolicy === true && !readHeader(headers, "permissions-policy")) {
+    errors.push("Missing Permissions-Policy header");
   }
 }
 
@@ -197,11 +197,20 @@ function isTransientStatus(status) {
   return status === 404 || status === 429 || status >= 500;
 }
 
+async function cancelBodyQuietly(response) {
+  try {
+    await response?.body?.cancel?.();
+  } catch {
+    // Ignore cancellation errors on already-closed or locked streams.
+  }
+}
+
 async function fetchWithRetry(url, { fetchImpl, retries, retryDelayMs, timeoutMs }) {
   let lastError = null;
   let lastResponse = null;
 
   for (let attempt = 1; attempt <= retries; attempt += 1) {
+    lastResponse = null;
     try {
       const response = await fetchImpl(url, {
         redirect: "follow",
@@ -213,13 +222,12 @@ async function fetchWithRetry(url, { fetchImpl, retries, retryDelayMs, timeoutMs
         return { response, error: null, attempts: attempt };
       }
       lastError = new Error(`HTTP ${response.status}`);
+      await cancelBodyQuietly(response);
     } catch (err) {
       lastError = err instanceof Error ? err : new Error(String(err));
     }
 
-    if (attempt < retries && retryDelayMs > 0) {
-      await delay(retryDelayMs);
-    }
+    if (attempt < retries && retryDelayMs > 0) await delay(retryDelayMs);
   }
 
   return { response: lastResponse, error: lastError, attempts: retries };
@@ -258,6 +266,7 @@ export async function checkLiveTarget({
 
     const urlErrors = [];
     if (response.status !== 200) {
+      await cancelBodyQuietly(response);
       urlErrors.push(`Expected HTTP 200 (got HTTP ${response.status})`);
     } else {
       const body = await response.text();
@@ -272,9 +281,7 @@ export async function checkLiveTarget({
     }
 
     results.push({ url, status: response.status, ok: urlErrors.length === 0, errors: urlErrors });
-    for (const err of urlErrors) {
-      errors.push(`${url}: ${err}`);
-    }
+    for (const err of urlErrors) errors.push(`${url}: ${err}`);
   }
 
   return { ok: errors.length === 0, results, errors };

@@ -60,6 +60,9 @@ function createMockPlaywrightDeps(scenario = {}) {
             },
             async goto(url) {
               visited.push({ url, width: opts.viewport.width, height: opts.viewport.height });
+              if (scenario.onGoto) {
+                return scenario.onGoto({ url, viewport: opts.viewport, listeners });
+              }
               if (scenario.pageErrors) {
                 for (const err of scenario.pageErrors) {
                   for (const fn of listeners.get("pageerror") ?? []) fn(err);
@@ -201,6 +204,56 @@ describe("scripts/check-live-headers.mjs", () => {
     );
     assert.equal(weak.ok, false);
     assert.equal(weak.errors.length, 2);
+
+    // Multi-value CSP header joining + wildcard frame-ancestors * rejection
+    assert.equal(hasFrameAncestorsDirective("default-src 'self', frame-ancestors 'none'"), true);
+    assert.equal(hasFrameAncestorsDirective("default-src 'self';, frame-ancestors 'self'"), true);
+    assert.equal(hasFrameAncestorsDirective("default-src 'self'; frame-ancestors *"), false);
+    assert.equal(
+      hasFrameAncestorsDirective("default-src 'self'; frame-ancestors https://a.example *"),
+      false
+    );
+
+    // RFC 6797 HSTS quoted max-age, first-header precedence, junk rejection, and COOP structured params
+    const quotedAndParams = validateSecurityHeaders(
+      {
+        "x-content-type-options": "nosniff",
+        "referrer-policy": "strict-origin-when-cross-origin",
+        "content-security-policy": "default-src 'self', frame-ancestors 'none'",
+        "strict-transport-security": 'max-age="31536000"; includeSubDomains, max-age=0',
+        "cross-origin-opener-policy": 'same-origin; report-to="coop-endpoint"',
+      },
+      { requireCsp: true, requireHsts: true, requireCoop: true }
+    );
+    assert.deepEqual(quotedAndParams, { ok: true, errors: [] });
+
+    for (const badHsts of [
+      "max-age=31536000-bad",
+      'max-age="31536000',
+      "max-age=0, max-age=31536000",
+    ]) {
+      const res = validateSecurityHeaders(
+        {
+          "x-content-type-options": "nosniff",
+          "referrer-policy": "same-origin",
+          "x-frame-options": "DENY",
+          "strict-transport-security": badHsts,
+        },
+        { requireCsp: false, requireHsts: true }
+      );
+      assert.equal(res.ok, false, `Expected HSTS "${badHsts}" to fail`);
+    }
+
+    const badCoopParam = validateSecurityHeaders(
+      {
+        "x-content-type-options": "nosniff",
+        "referrer-policy": "same-origin",
+        "x-frame-options": "DENY",
+        "cross-origin-opener-policy": 'unsafe-none; report-to="default"',
+      },
+      { requireCsp: false, requireHsts: false, requireCoop: true }
+    );
+    assert.equal(badCoopParam.ok, false);
   });
 
   it("validates HTML body sanity and retries only transient preview propagation errors", async () => {
@@ -212,6 +265,7 @@ describe("scripts/check-live-headers.mjs", () => {
     assert.equal(validateHtmlBody('{"ok":true}', "application/json").ok, false);
 
     let attempts = 0;
+    let cancelledBodies = 0;
     const recovered = await checkLiveTarget({
       targetUrl: "https://pr-42-app.workers.dev",
       paths: "/,/about",
@@ -220,13 +274,50 @@ describe("scripts/check-live-headers.mjs", () => {
       fetchImpl: async (url) => {
         attempts += 1;
         if (url.endsWith("/") && attempts === 1) {
-          return makeResponse(503, "warming up", {});
+          return {
+            ...makeResponse(503, "warming up", {}),
+            body: {
+              async cancel() {
+                cancelledBodies += 1;
+              },
+            },
+          };
         }
         return makeResponse(200, "<!doctype html><html><body>Hello</body></html>", STRICT_HEADERS);
       },
     });
     assert.equal(recovered.ok, true);
     assert.equal(attempts, 3);
+    assert.equal(cancelledBodies, 1);
+
+    // Final network error after an earlier 503 must report the network error (not stale HTTP 503)
+    let netAttempts = 0;
+    let netCancelled = 0;
+    const netAfter503 = await checkLiveTarget({
+      targetUrl: "https://pr-42-flaky.workers.dev",
+      retries: 2,
+      retryDelayMs: 0,
+      fetchImpl: async () => {
+        netAttempts += 1;
+        if (netAttempts === 1) {
+          return {
+            ...makeResponse(503, "warming up", {}),
+            body: {
+              async cancel() {
+                netCancelled += 1;
+              },
+            },
+          };
+        }
+        throw new Error("ECONNRESET");
+      },
+    });
+    assert.equal(netAfter503.ok, false);
+    assert.equal(netCancelled, 1);
+    assert.equal(netAfter503.results[0].status, 0);
+    assert.ok(
+      netAfter503.errors.some((e) => e.includes("fetch failed after 2 attempt(s) (ECONNRESET)"))
+    );
 
     // Deterministic HTTP 200 missing CSP fails immediately without wasting retries
     let deterministicAttempts = 0;
@@ -398,5 +489,67 @@ describe("scripts/run-browser-audit.mjs", () => {
     });
     assert.equal(serverErrReport.ok, false);
     assert.ok(serverErrReport.errors.some((e) => e.includes("Document returned HTTP 500")));
+  });
+
+  it("clears retry error buffers and resets stale responses across navigation retries", async () => {
+    const attemptByViewport = new Map();
+    const recoverMock = createMockPlaywrightDeps({
+      onGoto({ viewport, listeners }) {
+        const key = `${viewport.width}x${viewport.height}`;
+        const n = (attemptByViewport.get(key) ?? 0) + 1;
+        attemptByViewport.set(key, n);
+        if (n === 1) {
+          for (const fn of listeners.get("console") ?? []) {
+            fn({
+              type: () => "error",
+              text: () => "Failed to load resource: the server responded with a status of 503",
+            });
+          }
+          for (const fn of listeners.get("pageerror") ?? []) {
+            fn(new Error("Transient 503 error page script"));
+          }
+          return { status: () => 503 };
+        }
+        return { status: () => 200 };
+      },
+    });
+
+    const recovered = await runBrowserAudit({
+      targetUrl: "https://pr-9-site.workers.dev",
+      loadDeps: () => recoverMock,
+      navRetries: 1,
+      navRetryDelayMs: 0,
+    });
+    assert.equal(
+      recovered.ok,
+      true,
+      `Expected clean recovery, got: ${recovered.errors.join("; ")}`
+    );
+
+    const timeoutAttemptByViewport = new Map();
+    const timeoutAfter503Mock = createMockPlaywrightDeps({
+      onGoto({ viewport }) {
+        const key = `${viewport.width}x${viewport.height}`;
+        const n = (timeoutAttemptByViewport.get(key) ?? 0) + 1;
+        timeoutAttemptByViewport.set(key, n);
+        if (n === 1) return { status: () => 503 };
+        throw new Error("net::ERR_TIMED_OUT");
+      },
+    });
+
+    const failedReport = await runBrowserAudit({
+      targetUrl: "https://pr-9-site.workers.dev",
+      loadDeps: () => timeoutAfter503Mock,
+      navRetries: 1,
+      navRetryDelayMs: 0,
+    });
+    assert.equal(failedReport.ok, false);
+    assert.ok(
+      failedReport.errors.every((e) => e.includes("Navigation failed: net::ERR_TIMED_OUT"))
+    );
+    assert.equal(
+      failedReport.errors.some((e) => e.includes("Document returned HTTP 503")),
+      false
+    );
   });
 });

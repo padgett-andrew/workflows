@@ -71,11 +71,17 @@ function isTransientNavStatus(status) {
   return status === 404 || status === 429 || status >= 500;
 }
 
-async function navigateWithRetry(page, url, { navTimeoutMs, navRetries, navRetryDelayMs }) {
+async function navigateWithRetry(
+  page,
+  url,
+  { navTimeoutMs, navRetries, navRetryDelayMs, onBeforeAttempt }
+) {
   let lastError = null;
   let lastResponse = null;
 
   for (let attempt = 0; attempt <= navRetries; attempt += 1) {
+    lastResponse = null;
+    onBeforeAttempt?.();
     try {
       const response = await page.goto(url, {
         waitUntil: "domcontentloaded",
@@ -136,6 +142,10 @@ export async function auditPageTarget({
     navTimeoutMs,
     navRetries,
     navRetryDelayMs,
+    onBeforeAttempt: () => {
+      pageErrors.length = 0;
+      consoleErrors.length = 0;
+    },
   });
 
   if (navError && !response) {
