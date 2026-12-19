@@ -13,7 +13,7 @@ Ensure `.npmrc` includes `allow-git=root` (required by npm 12+ on Node 24 for Gi
 ```json
 {
   "devDependencies": {
-    "@apadgett/standards": "github:padgett-andrew/workflows#v2.0.0"
+    "@apadgett/standards": "github:padgett-andrew/workflows#v2.1.0"
   }
 }
 ```
@@ -24,20 +24,22 @@ Ensure `.npmrc` includes `allow-git=root` (required by npm 12+ on Node 24 for Gi
   - Direct subpath (legacy compat): `"extends": ["@apadgett/standards/biome"]`
 - **TypeScript (`tsconfig.json`):** `"extends": "@apadgett/standards/tsconfig/solid"` (or `base` / `astro`)
 - **SolidJS 2.0 ESLint (`eslint.config.mjs`):** `import { createSolidEslintConfig } from "@apadgett/standards/eslint-solid"; export default createSolidEslintConfig();`
-- **Dependency Cruiser (`.dependency-cruiser.cjs`):** `const { createDepcruiseConfig } = require("@apadgett/standards/depcruise");`
+- **Dependency Cruiser (`.dependency-cruiser.cjs`):** `const { createDepcruiseConfig } = require("@apadgett/standards/depcruise");` (supports `unresolvableAllowlist` and `orphanExclusions`)
 - **Renovate (`renovate.json`):** `"extends": ["github>padgett-andrew/workflows//configs/renovate.json"]`
 - **Python / Go / Secrets reference configs:** `configs/ruff.base.toml`, `configs/golangci.base.yml`, `configs/gitleaks.toml`
 
 ## Fitness CLI (`npx padgett-check`)
 
-Zero-dependency ESM CLI driven by an optional repo-root `standards.json`:
+Zero-dependency ESM CLI driven by an optional repo-root `standards.json` (schema-validated on load):
 
 ```bash
-npx padgett-check --all          # Run sizes, hygiene, docs, and migrations checks
-npx padgett-check --sizes        # 400-line warn / 500-line ceiling (with ratchet allowlist)
-npx padgett-check --hygiene      # Forbidden tracked files, Node/Docker parity, Wrangler guards
-npx padgett-check --docs         # Verify backticked repo paths, npm scripts, and Make targets
-npx padgett-check --migrations   # Expand-and-contract SQL guard (Drizzle + Goose Up-section)
+npx padgett-check --all          # Run sizes, hygiene, docs, migrations, and workflows checks
+npx padgett-check --sizes        # 400-line warn / 500-line ceiling (with ratchet & orphan detection)
+npx padgett-check --hygiene      # Forbidden tracked files, Node/Docker parity, Wrangler, .npmrc, theme-init sync
+npx padgett-check --docs         # Verify backticked paths, relative links, shell-fence scripts, and Make targets
+npx padgett-check --migrations   # Expand-and-contract SQL guard (SQL lexer + Drizzle folders + Goose Up-section)
+npx padgett-check --workflows    # SHA + # vX.Y.Z pins, permissions, timeouts, injection, and dep-bot checks
+npx padgett-check --all --strict # Treat warnings as non-zero failures
 ```
 
 Every failure prints self-remediating output:
@@ -47,24 +49,27 @@ Every failure prints self-remediating output:
 
 | Workflow / Action | Purpose |
 | :--- | :--- |
-| `.github/workflows/cf-verify.yml@v2` | Forbidden-file guard, SHA256-verified `gitleaks`, Node setup, unified `verify-command` (or granular lint/typecheck/sizes/build/test/dry-run). |
+| `.github/workflows/cf-verify.yml@v2` | Case-insensitive forbidden-file guard, SHA256-verified `gitleaks`, Node setup, unified `verify-command` (or granular lint/typecheck/sizes/build/test/dry-run). |
 | `.github/workflows/cf-preview.yml@v2` | Uploads PR previews (`pr-<N>`) and maintains a sticky PR comment via shared `cf-preview-core`. |
-| `.github/workflows/cf-deploy.yml@v2` | Credential check, optional `pre-deploy-command` (e.g. DB migrations), multiline-safe secret masking, atomic `wrangler deploy --secrets-file`, smoke check + auto-rollback. |
-| `.github/workflows/go-verify.yml@v2` | `gitleaks`, Go setup, pinned `golangci-lint`, OpenAPI drift, size check, `-race` tests, optional PostgreSQL 17 service container. |
-| `.github/workflows/docker-publish.yml@v2` | Multi-arch (`linux/amd64,linux/arm64`) GHCR build & push (`sha-<short>`, optional `latest`/semver) + signed GitHub provenance attestation. |
-| `.github/workflows/python-verify.yml@v2` | `gitleaks`, `uv sync --frozen`, `ruff check`, `ruff format --check`, optional `import-linter`, size check, `pytest`. |
-| `.github/workflows/ops-verify.yml@v2` | `gitleaks`, pinned `actionlint`, `shellcheck`, optional `shfmt`, Docker Compose `config -q` validation, custom DR/parity check. |
-| `.github/workflows/health-monitor.yml@v2` | Single-endpoint HTTP 200 + JSON field assertion with retries. |
-| `.github/workflows/portfolio-health.yml` | Daily scheduled matrix monitoring all live public portfolio endpoints. |
-| `.github/workflows/portfolio-audit.yml` | Weekly cross-repo drift audit across the 10 active repos in `configs/portfolio.json`. |
+| `.github/workflows/cf-deploy.yml@v2` | Credential check, optional `pre-deploy-command`, scoped build secrets, optional `sync-secrets`/`wrangler-config`, atomic `wrangler deploy --secrets-file`, smoke check + auto-rollback. |
+| `.github/workflows/go-verify.yml@v2` | `gitleaks`, Go setup, pinned `golangci-lint`, OpenAPI drift, size check, `-race` tests, optional digest-pinned PostgreSQL 17 service container via `go-verify-core`. |
+| `.github/workflows/docker-publish.yml@v2` | Multi-arch (`linux/amd64,linux/arm64`) GHCR build & push (`sha-<short>`, optional `latest`/semver), scoped GHA cache, and provenance attestation on public repos. |
+| `.github/workflows/python-verify.yml@v2` | `gitleaks`, `setup-uv` with scoped lockfile cache, `ruff check`, `ruff format --check`, optional `import-linter`, size check, `pytest`. |
+| `.github/workflows/ops-verify.yml@v2` | `gitleaks`, pinned `actionlint-scan`, `shellcheck`, optional SHA256-verified `shfmt`, Docker Compose `config -q` validation, custom DR/parity check. |
+| `.github/workflows/health-monitor.yml@v2` | Single-endpoint HTTP 200 + JSON field assertion with retries and temp-file response handling. |
+| `.github/workflows/portfolio-health.yml` | Daily scheduled matrix dynamically generated from `configs/portfolio.json`. |
+| `.github/workflows/portfolio-audit.yml` | Weekly cross-repo drift audit across the 10 active repos in `configs/portfolio.json` with auto-closing sticky issue. |
+| `.github/actions/actionlint-scan@v2` | Composite action running SHA256-verified `actionlint` (`amd64` + `arm64`). |
+| `.github/actions/cf-preview-core@v2` | Composite action powering `cf-preview.yml` with scoped build secrets and safe sticky PR comments. |
 | `.github/actions/check-sizes@v2` | Composite action delegating to `bin/padgett-check.mjs --sizes`. |
-| `.github/actions/gitleaks-scan@v2` | SHA256-verified `gitleaks` working-tree scan using repo config or `configs/gitleaks.toml`. |
+| `.github/actions/gitleaks-scan@v2` | SHA256-verified `gitleaks` working-tree scan (`x64` + `arm64`) using repo config or `configs/gitleaks.toml`. |
+| `.github/actions/go-verify-core@v2` | Composite action powering `go-verify.yml` (checkout, `gitleaks`, Go setup, `golangci-lint`, OpenAPI drift, sizes, tests, build). |
 
 ## Templates & Shared Agent Skills
 - `templates/AGENTS.md` (`<= 55L` skeleton, including the always-on **End-User Value Test** copy-restraint invariant)
 - `templates/ARCHITECTURE.md` (`<= 70L` skeleton)
 - `templates/adr-template.md`
-- `templates/pre-commit` (`<1s` staged forbidden-file + `gitleaks` hook)
+- `templates/pre-commit` (`<1s` staged forbidden-file + `gitleaks git --staged` hook)
 
 Web apps consuming `@apadgett/design` can expose its bundled skills (including `copy-restraint`) via `.agents/skills.json`:
 
@@ -78,9 +83,14 @@ Web apps consuming `@apadgett/design` can expose its bundled skills (including `
 
 ## Tagging Releases
 
+1. Bump `package.json#version`, `configs/portfolio.json#expectedStandardsTag`, `AGENTS.md`, `ARCHITECTURE.md`, and `README.md`.
+2. Run `npm run verify` and merge the release PR with green CI on `main`.
+3. Tag, move floating `v2`, and publish a GitHub Release:
+
 ```bash
-git tag -a v2.0.0 -m "v2.0.0"
-git tag -f v2 v2.0.0
-git push origin main v2.0.0
+git tag -a v2.1.0 -m "v2.1.0"
+git tag -f v2 v2.1.0
+git push origin main v2.1.0
 git push -f origin v2
+gh release create v2.1.0 --title "v2.1.0" --generate-notes
 ```

@@ -3,7 +3,7 @@
 ## 1. Dual-Use Control Plane
 `padgett-andrew/workflows` serves two roles in lockstep without creating a third shared repository:
 1. **GitHub Actions Reusable Workflows & Composite Actions (`@v2`):** CI, preview, atomic deploy/rollback, Docker/GHCR publishing, ops validation, and portfolio monitoring under `.github/workflows/` and `.github/actions/`.
-2. **Installable Standards Package (`@apadgett/standards`):** Shared lint, TypeScript, dependency-cruiser, Ruff, golangci-lint, gitleaks, and Renovate presets plus the `padgett-check` CLI installed via `github:padgett-andrew/workflows#v2.0.0` (with `.npmrc` `allow-git=root`).
+2. **Installable Standards Package (`@apadgett/standards`):** Shared lint, TypeScript, dependency-cruiser, Ruff, golangci-lint, gitleaks, and Renovate presets plus the `padgett-check` CLI installed via `github:padgett-andrew/workflows#v2.1.0` (with `.npmrc` `allow-git=root`).
 
 ## 2. Package Layout & Boundaries
 
@@ -12,10 +12,10 @@
 | `biome-manifest.json` | Biome `>=2.6` config manifest exposed via `exports["."].biome` | Must stay compatible with `exports["./biome"]` |
 | `configs/` | Shared presets (`biome`, `tsconfig`, `eslint-solid`, `depcruise`, `ruff`, `golangci`, `gitleaks`, `renovate`, `portfolio.json`) | Pure declarative configs or zero-dep factories |
 | `bin/padgett-check.mjs` | Thin CLI argument parser and exit-code/annotation adapter | No check logic; delegates to `src/check/` |
-| `src/check/` | Modular fitness checkers (`sizes`, `hygiene`, `docs`, `migrations`, `config`, `format`, `glob`) | Node built-ins only; every module `<= 350` lines |
-| `.github/actions/` | Reusable composite actions (`cf-preview-core`, `check-sizes`, `gitleaks-scan`, `go-verify-core`) | SHA-pinned actions; SHA256-verified binaries |
-| `.github/workflows/` | Reusable stack workflows (`cf-*`, `go-verify`, `docker-publish`, `python-verify`, `ops-verify`, `health-monitor`) + self-CI & portfolio monitors | Must pass `actionlint` + `shellcheck` with 0 errors |
-| `scripts/portfolio-audit.mjs` | Cross-repo drift auditor reading `configs/portfolio.json` | Read-only `gh api` queries |
+| `src/check/` | Modular fitness checkers (`sizes`, `hygiene`, `wrangler`, `docs`, `migrations`, `workflows`, `config`, `format`, `glob`) | Node built-ins only; `<= 350` lines target / `<= 400` ceiling |
+| `.github/actions/` | Reusable composite actions (`actionlint-scan`, `cf-preview-core`, `check-sizes`, `gitleaks-scan`, `go-verify-core`) | SHA-pinned actions; SHA256-verified binaries (amd64 + arm64) |
+| `.github/workflows/` | Reusable stack workflows (`cf-*`, `go-verify`, `docker-publish`, `python-verify`, `ops-verify`, `health-monitor`) + self-CI & portfolio monitors | Must pass `actionlint`, `shellcheck`, and `--workflows` with 0 errors |
+| `scripts/portfolio-audit.mjs` | Cross-repo drift auditor & dynamic health-matrix exporter reading `configs/portfolio.json` | Read-only `gh api` queries |
 | `templates/` | Canonical `AGENTS.md`, `ARCHITECTURE.md`, ADR, and `<1s` `pre-commit` hook | Kept concise to minimize context bloat |
 
 ## 3. Package Export Topology
