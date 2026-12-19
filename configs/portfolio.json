@@ -2,8 +2,8 @@
   "owner": "padgett-andrew",
   "expectedNodeMajor": "24",
   "expectedWorkflowsRef": "v2",
-  "expectedStandardsTag": "v2.0.0",
-  "expectedDesignTag": "v1.5.0",
+  "expectedStandardsTag": "v2.1.0",
+  "expectedDesignTag": "v1.6.0",
   "repos": [
     {
       "name": "workflows",
@@ -77,18 +77,25 @@
       "usesStandards": true,
       "usesWorkflows": true,
       "packageDirs": ["frontend"],
-      "health": {
-        "url": "https://api.macros.apadgett.com/readyz",
-        "expectedJsonField": "status",
-        "expectedJsonValues": "ok,ready,healthy"
-      }
+      "health": [
+        {
+          "name": "macros-web",
+          "url": "https://macros.apadgett.com/"
+        },
+        {
+          "name": "macros-api",
+          "url": "https://api.macros.apadgett.com/readyz",
+          "expectedJsonField": "status",
+          "expectedJsonValues": "ok,ready,healthy"
+        }
+      ]
     },
     {
       "name": "kantorei",
       "tier": 1,
       "stack": "astro-react-cf",
       "usesNode": true,
-      "usesDesign": false,
+      "usesDesign": true,
       "usesStandards": true,
       "usesWorkflows": true,
       "packageDirs": ["."]
@@ -109,7 +116,7 @@
       "stack": "ops-node",
       "usesNode": true,
       "usesDesign": true,
-      "usesStandards": false,
+      "usesStandards": true,
       "usesWorkflows": true,
       "packageDirs": ["stacks/padgett-home"]
     },

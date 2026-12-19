@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       create-issue:
-        description: Create or update a sticky drift summary issue if drift is detected
+        description: Create, update, or close the sticky drift summary issue based on audit results
         type: boolean
         required: false
         default: false
@@ -15,6 +15,10 @@ on:
 permissions:
   contents: read
   issues: write
+
+concurrency:
+  group: portfolio-audit-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   audit:
@@ -37,18 +41,27 @@ jobs:
           AUDIT_REPORT_FILE: ${{ runner.temp }}/portfolio-audit.md
         run: node scripts/portfolio-audit.mjs configs/portfolio.json
 
-      - name: Upsert sticky drift summary issue
-        if: steps.audit.outputs.has_drift == 'true' && (github.event_name == 'schedule' || inputs.create-issue)
+      - name: Sync sticky drift summary issue
+        if: github.event_name == 'schedule' || inputs.create-issue
         env:
           GH_TOKEN: ${{ github.token }}
           AUDIT_REPORT_FILE: ${{ runner.temp }}/portfolio-audit.md
+          HAS_DRIFT: ${{ steps.audit.outputs.has_drift }}
+          HAS_ERRORS: ${{ steps.audit.outputs.has_errors }}
         run: |
           set -euo pipefail
           TITLE="Portfolio Standards Drift Audit"
           BODY="$(cat "$AUDIT_REPORT_FILE")"
-          EXISTING_NUM="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "$TITLE in:title" --json number,title --jq ".[] | select(.title == \"${TITLE}\") | .number" | head -n1 || true)"
-          if [ -n "$EXISTING_NUM" ]; then
+          ISSUES_JSON="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "$TITLE in:title" --json number,title)"
+          EXISTING_NUM="$(printf '%s' "$ISSUES_JSON" | jq -r --arg title "$TITLE" '.[] | select(.title == $title) | .number' | head -n1)"
+
+          if [ "$HAS_DRIFT" = "true" ]; then
+            if [ -n "$EXISTING_NUM" ]; then
+              gh issue edit "$EXISTING_NUM" --repo "$GITHUB_REPOSITORY" --body "$BODY"
+            else
+              gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body "$BODY"
+            fi
+          elif [ "$HAS_ERRORS" != "true" ] && [ -n "$EXISTING_NUM" ]; then
             gh issue edit "$EXISTING_NUM" --repo "$GITHUB_REPOSITORY" --body "$BODY"
-          else
-            gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body "$BODY"
+            gh issue close "$EXISTING_NUM" --repo "$GITHUB_REPOSITORY" --comment "All audited portfolio repositories match target standards; closing drift issue."
           fi
