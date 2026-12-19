@@ -1,0 +1,53 @@
+name: Actionlint Workflow Scan
+description: Lints GitHub Actions workflows with a SHA256-verified actionlint binary (amd64 and arm64)
+
+inputs:
+  workflows-dir:
+    description: Path to GitHub workflows directory relative to workspace root
+    required: false
+    default: ".github/workflows"
+
+runs:
+  using: composite
+  steps:
+    - name: Run pinned actionlint scan
+      shell: bash
+      env:
+        WORKFLOWS_DIR: ${{ inputs.workflows-dir }}
+      run: |
+        set -euo pipefail
+        if [ ! -d "$WORKFLOWS_DIR" ]; then
+          echo "No ${WORKFLOWS_DIR} directory; skipping actionlint."
+          exit 0
+        fi
+
+        ACTIONLINT_VERSION="1.7.12"
+        ARCH="$(uname -m)"
+        case "$ARCH" in
+          x86_64|amd64)
+            ACTIONLINT_ARCH="amd64"
+            ACTIONLINT_SHA256="8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+            ;;
+          aarch64|arm64)
+            ACTIONLINT_ARCH="arm64"
+            ACTIONLINT_SHA256="325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6"
+            ;;
+          *)
+            echo "::error::Unsupported architecture for actionlint: ${ARCH}"
+            exit 1
+            ;;
+        esac
+
+        BIN_DIR="${RUNNER_TEMP:-/tmp}/actionlint-${ACTIONLINT_VERSION}-${ACTIONLINT_ARCH}"
+        ACTIONLINT_BIN="${BIN_DIR}/actionlint"
+        if [ ! -x "$ACTIONLINT_BIN" ]; then
+          mkdir -p "$BIN_DIR"
+          ARCHIVE="${BIN_DIR}/actionlint_${ACTIONLINT_VERSION}_linux_${ACTIONLINT_ARCH}.tar.gz"
+          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_${ACTIONLINT_ARCH}.tar.gz" -o "$ARCHIVE"
+          printf '%s  %s\n' "$ACTIONLINT_SHA256" "$ARCHIVE" | sha256sum -c -
+          tar -xzf "$ARCHIVE" -C "$BIN_DIR" actionlint
+          chmod +x "$ACTIONLINT_BIN"
+          rm -f "$ARCHIVE"
+        fi
+
+        "$ACTIONLINT_BIN"

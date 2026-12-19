@@ -4,6 +4,8 @@
  * Usage in consumer `.dependency-cruiser.cjs`:
  *   const { createDepcruiseConfig } = require("@apadgett/standards/depcruise");
  *   module.exports = createDepcruiseConfig({
+ *     unresolvableAllowlist: ["^astro:"],
+ *     orphanExclusions: ["^src/server/(?:worker|node)\\.ts$"],
  *     layers: [
  *       { name: "db-no-services", from: "^src/db/", cannotImport: ["^src/services/", "^src/routes/"] },
  *     ],
@@ -20,7 +22,15 @@ const DEFAULT_ORPHAN_EXCLUSIONS = [
   "^src/(?:routes|pages|entry-|worker|middleware|Document|main|index)",
 ];
 
-function createDefaultForbidden() {
+function normalizePatternList(value) {
+  if (!value) return [];
+  return Array.isArray(value) ? value.filter(Boolean) : [value];
+}
+
+function createDefaultForbidden({ unresolvableAllowlist = [], orphanExclusions = [] } = {}) {
+  const unresolvableNot = normalizePatternList(unresolvableAllowlist);
+  const extraOrphans = normalizePatternList(orphanExclusions);
+
   return [
     {
       name: "no-circular",
@@ -34,7 +44,10 @@ function createDefaultForbidden() {
       severity: "error",
       comment: "Every import must resolve to a real module on disk or in package dependencies.",
       from: {},
-      to: { couldNotResolve: true },
+      to: {
+        couldNotResolve: true,
+        ...(unresolvableNot.length > 0 ? { pathNot: unresolvableNot } : {}),
+      },
     },
     {
       name: "no-orphans",
@@ -43,7 +56,7 @@ function createDefaultForbidden() {
         "Unreachable source modules should be deleted or explicitly wired into an entrypoint.",
       from: {
         orphan: true,
-        pathNot: DEFAULT_ORPHAN_EXCLUSIONS,
+        pathNot: [...DEFAULT_ORPHAN_EXCLUSIONS, ...extraOrphans],
       },
       to: {},
     },
@@ -51,27 +64,39 @@ function createDefaultForbidden() {
 }
 
 function buildLayerRules(layers = []) {
-  return layers.map((layer) => ({
-    name: layer.name,
-    severity: layer.severity || "error",
-    comment:
-      layer.comment ||
-      `Layer boundary: ${layer.from} must not import ${(layer.cannotImport || []).join(", ")}.`,
-    from: {
-      path: layer.from,
-      ...(layer.fromNot ? { pathNot: layer.fromNot } : {}),
-    },
-    to: {
-      path: layer.cannotImport,
-      ...(layer.dependencyTypesNot ? { dependencyTypesNot: layer.dependencyTypesNot } : {}),
-    },
-  }));
+  return layers.map((layer) => {
+    const targets = normalizePatternList(layer.cannotImport);
+    return {
+      name: layer.name,
+      severity: layer.severity || "error",
+      comment:
+        layer.comment || `Layer boundary: ${layer.from} must not import ${targets.join(", ")}.`,
+      from: {
+        path: layer.from,
+        ...(layer.fromNot ? { pathNot: layer.fromNot } : {}),
+      },
+      to: {
+        path: targets.length === 1 && typeof layer.cannotImport === "string" ? targets[0] : targets,
+        ...(layer.dependencyTypesNot ? { dependencyTypesNot: layer.dependencyTypesNot } : {}),
+      },
+    };
+  });
 }
 
-function createDepcruiseConfig({ layers = [], forbidden = [], options = {} } = {}) {
+function createDepcruiseConfig({
+  layers = [],
+  forbidden = [],
+  unresolvableAllowlist = [],
+  orphanExclusions = [],
+  options = {},
+} = {}) {
   const { tsConfig, ...restOptions } = options;
   return {
-    forbidden: [...createDefaultForbidden(), ...buildLayerRules(layers), ...forbidden],
+    forbidden: [
+      ...createDefaultForbidden({ unresolvableAllowlist, orphanExclusions }),
+      ...buildLayerRules(layers),
+      ...forbidden,
+    ],
     options: {
       doNotFollow: { path: ["node_modules", "dist", "\\.wrangler", "\\.astro"] },
       tsPreCompilationDeps: true,

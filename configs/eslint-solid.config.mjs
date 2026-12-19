@@ -39,8 +39,11 @@ export function createSolidEslintConfig({
         ...solidConfig.languageOptions,
         parser: tsParser,
         parserOptions: {
-          ecmaFeatures: { jsx: true },
           ...solidConfig.languageOptions?.parserOptions,
+          ecmaFeatures: {
+            ...solidConfig.languageOptions?.parserOptions?.ecmaFeatures,
+            jsx: true,
+          },
         },
       },
       rules: {

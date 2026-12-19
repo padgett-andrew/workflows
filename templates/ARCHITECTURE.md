@@ -32,4 +32,4 @@ routes / handlers / CLI  ──▶  components / state / adapters
 4. **Testing Strategy:** Deterministic offline unit tests + domain-named invariant suites under `tests/invariants/`.
 
 ## 4. Architecture Decision Records
-Record significant structural or tooling choices as append-only ADRs under `docs/adr/NNNN-short-title.md` using `templates/adr-template.md`.
+Record significant structural or tooling choices as append-only ADRs under `docs/adr/<NNNN-short-title>.md` following the shared `@apadgett/standards` ADR template.

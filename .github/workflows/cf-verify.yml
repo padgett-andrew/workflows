@@ -102,7 +102,7 @@ jobs:
         working-directory: .
         run: |
           set -euo pipefail
-          tracked_forbidden="$(git ls-files | grep -E '(^|/)\.env($|\.)|(^|/)\.dev\.vars($|\.)|\.(pem|key|p12|sqlite|sqlite3|db|db-wal|db-shm)$|(^|/)service-account[^/]*\.json$' | grep -v -E '(^|/)\.(env|dev\.vars)\.(example|template|sample)$' || true)"
+          tracked_forbidden="$(git ls-files | grep -iE '(^|/)\.env($|\.)|\.env$|(^|/)\.dev\.vars($|\.)|\.(pem|key|p12|pfx|sqlite|sqlite3|db|db-wal|db-shm)$|(^|/)id_(rsa|ed25519|ecdsa|dsa)$|(^|/)service-account[^/]*\.json$' | grep -ivE '(^|/)\.(env|dev\.vars)\.(example|template|sample)$|[^/]+\.env\.(example|template|sample)$' || true)"
           if [ -n "$tracked_forbidden" ]; then
             echo "::error::Sensitive or runtime files must never be committed: $tracked_forbidden"
             exit 1
