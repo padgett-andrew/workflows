@@ -32,28 +32,18 @@ jobs:
           node-version-file: .node-version
 
       - name: Lint GitHub Actions workflows with actionlint + shellcheck
-        run: |
-          set -euo pipefail
-          ACTIONLINT_VERSION="1.7.12"
-          ACTIONLINT_SHA256="8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
-          BIN_DIR="${RUNNER_TEMP:-/tmp}/actionlint-${ACTIONLINT_VERSION}"
-          mkdir -p "$BIN_DIR"
-          ARCHIVE="${BIN_DIR}/actionlint.tar.gz"
-          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" -o "$ARCHIVE"
-          printf '%s  %s\n' "$ACTIONLINT_SHA256" "$ARCHIVE" | sha256sum -c -
-          tar -xzf "$ARCHIVE" -C "$BIN_DIR" actionlint
-          "${BIN_DIR}/actionlint"
+        uses: ./.github/actions/actionlint-scan
 
       - name: Lint shell hook template with shellcheck
         run: shellcheck templates/pre-commit
 
       - name: Run padgett-check fitness checks on self
-        run: node bin/padgett-check.mjs --all
+        run: node bin/padgett-check.mjs --all --strict
 
       - name: Run unit test suite
         run: node --test tests/*.test.mjs
 
-      - name: Verify Biome 2.6.11 manifest and config resolution
+      - name: Verify Biome 2.6.11 manifest, config resolution, and repo self-check
         run: |
           set -euo pipefail
           WORK_DIR="$(mktemp -d)"
@@ -75,3 +65,4 @@ jobs:
           EOF
           npx --yes @biomejs/biome@2.6.11 inspect config --config-path "$WORK_DIR" >/dev/null
           npx --yes @biomejs/biome@2.6.11 check --config-path "$WORK_DIR" "${WORK_DIR}/src/ok.ts"
+          npx --yes @biomejs/biome@2.6.11 check --config-path configs/biome.base.json bin src scripts configs tests

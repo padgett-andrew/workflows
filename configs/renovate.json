@@ -1,62 +1,95 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "description": "Shared Renovate preset for padgett-andrew repositories",
-  "extends": [
-    "config:recommended",
-    "helpers:pinGitHubActionDigests"
-  ],
+  "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
   "timezone": "America/Chicago",
-  "schedule": [
-    "before 8am on monday"
-  ],
+  "schedule": ["before 8am on monday"],
+  "minimumReleaseAge": "3 days",
   "semanticCommits": "enabled",
   "prConcurrentLimit": 5,
   "prHourlyLimit": 2,
-  "labels": [
-    "dependencies"
-  ],
+  "labels": ["dependencies"],
   "packageRules": [
     {
+      "description": "Keep internal padgett-andrew/workflows reusable workflows and actions on the floating @v2 tag instead of SHA pins",
+      "matchManagers": ["github-actions"],
+      "matchPackageNames": ["/^padgett-andrew\\/workflows(\\/|$)/"],
+      "pinDigests": false,
+      "minimumReleaseAge": null
+    },
+    {
       "description": "Pin Docker base image digests for reproducible container builds",
-      "matchDatasources": [
-        "docker"
-      ],
+      "matchDatasources": ["docker"],
       "pinDigests": true
     },
     {
-      "description": "Group internal @apadgett GitHub-tagged packages together",
-      "matchPackageNames": [
-        "@apadgett/design",
-        "@apadgett/standards"
-      ],
+      "description": "Group internal @apadgett GitHub-tagged packages together with immediate updates",
+      "matchPackageNames": ["@apadgett/design", "@apadgett/standards"],
       "groupName": "padgett internal packages",
-      "schedule": [
-        "at any time"
-      ]
+      "minimumReleaseAge": null,
+      "schedule": ["at any time"]
     },
     {
       "description": "Group minor and patch updates per ecosystem separately from breaking majors",
-      "matchUpdateTypes": [
-        "minor",
-        "patch",
-        "pin",
-        "digest"
-      ],
+      "matchUpdateTypes": ["minor", "patch", "pin", "digest"],
       "excludePackageNames": [
         "@apadgett/design",
-        "@apadgett/standards"
+        "@apadgett/standards",
+        "/^padgett-andrew\\/workflows(\\/|$)/"
       ],
       "groupName": "{{manager}} minor & patch updates"
     },
     {
       "description": "Keep major updates isolated so breaking upgrades never block routine patches",
-      "matchUpdateTypes": [
-        "major"
+      "matchUpdateTypes": ["major"],
+      "labels": ["dependencies", "major-update"]
+    }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Track pinned gitleaks CLI version in composite actions",
+      "managerFilePatterns": ["/(^|/)\\.github/actions/gitleaks-scan/action\\.yml$/"],
+      "matchStrings": ["GITLEAKS_VERSION=\"(?<currentValue>[^\"]+)\""],
+      "datasourceTemplate": "github-releases",
+      "depNameTemplate": "gitleaks/gitleaks",
+      "extractVersionTemplate": "^v(?<version>.*)$"
+    },
+    {
+      "customType": "regex",
+      "description": "Track pinned actionlint CLI version in composite actions and workflows",
+      "managerFilePatterns": ["/(^|/)\\.github/(actions|workflows)/.+\\.ya?ml$/"],
+      "matchStrings": ["ACTIONLINT_VERSION=\"(?<currentValue>[^\"]+)\""],
+      "datasourceTemplate": "github-releases",
+      "depNameTemplate": "rhysd/actionlint",
+      "extractVersionTemplate": "^v(?<version>.*)$"
+    },
+    {
+      "customType": "regex",
+      "description": "Track pinned shfmt CLI version in ops-verify workflow",
+      "managerFilePatterns": ["/(^|/)\\.github/workflows/ops-verify\\.yml$/"],
+      "matchStrings": ["SHFMT_VERSION=\"(?<currentValue>[^\"]+)\""],
+      "datasourceTemplate": "github-releases",
+      "depNameTemplate": "mvdan/sh",
+      "extractVersionTemplate": "^v(?<version>.*)$"
+    },
+    {
+      "customType": "regex",
+      "description": "Track pinned golangci-lint default version in Go verification workflows and actions",
+      "managerFilePatterns": ["/(^|/)\\.github/(actions|workflows)/.+\\.ya?ml$/"],
+      "matchStrings": [
+        "golangci-lint-version:\\n(?:\\s+[^\\n]+\\n)*?\\s+default:\\s*\"(?<currentValue>v[^\"]+)\""
       ],
-      "labels": [
-        "dependencies",
-        "major-update"
-      ]
+      "datasourceTemplate": "github-releases",
+      "depNameTemplate": "golangci/golangci-lint"
+    },
+    {
+      "customType": "regex",
+      "description": "Track Biome schema version across Biome presets and repo configs",
+      "managerFilePatterns": ["/(^|/)biome[^/]*\\.json$/", "/(^|/)configs/biome[^/]*\\.json$/"],
+      "matchStrings": ["\"https://biomejs\\.dev/schemas/(?<currentValue>[^/]+)/schema\\.json\""],
+      "datasourceTemplate": "npm",
+      "depNameTemplate": "@biomejs/biome"
     }
   ]
 }

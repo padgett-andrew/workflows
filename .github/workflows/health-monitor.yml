@@ -44,29 +44,30 @@ jobs:
           EXPECTED_VALUES: ${{ inputs.expected-json-values }}
           FOLLOW_REDIRECTS: ${{ inputs.follow-redirects }}
         run: |
+          set -euo pipefail
+          TMP_BODY="$(mktemp "${RUNNER_TEMP:-/tmp}/health-body.XXXXXX")"
+          trap 'rm -f "$TMP_BODY"' EXIT
+
           CURL_FLAGS=(-sS --max-time 15)
           if [ "$FOLLOW_REDIRECTS" = "true" ]; then
             CURL_FLAGS+=(-L)
           fi
 
           echo "Checking $HEALTH_URL ..."
+          STATUS="000"
           for attempt in 1 2 3; do
-            RESPONSE="$(curl "${CURL_FLAGS[@]}" -w '\n%{http_code}' "$HEALTH_URL" || true)"
-            STATUS="$(printf '%s' "$RESPONSE" | tail -n1)"
-            PAYLOAD="$(printf '%s' "$RESPONSE" | sed '$d')"
-
-            echo "Attempt $attempt returned HTTP ${STATUS:-000}"
-            if [ -n "$PAYLOAD" ]; then
-              printf '%s\n' "$PAYLOAD"
-            fi
+            STATUS="$(curl "${CURL_FLAGS[@]}" -o "$TMP_BODY" -w '%{http_code}' "$HEALTH_URL" || true)"
+            BYTES="$(wc -c < "$TMP_BODY" | tr -d ' ')"
+            echo "Attempt $attempt returned HTTP ${STATUS:-000} (${BYTES} bytes)"
 
             if [ "$STATUS" = "200" ]; then
               if [ -z "$EXPECTED_FIELD" ]; then
                 echo "Health check passed."
                 exit 0
               fi
-              if PAYLOAD="$PAYLOAD" node <<'EOF'
-                const data = JSON.parse(process.env.PAYLOAD);
+              if BODY_FILE="$TMP_BODY" node <<'EOF'
+                const fs = require("node:fs");
+                const data = JSON.parse(fs.readFileSync(process.env.BODY_FILE, "utf8"));
                 const field = process.env.EXPECTED_FIELD;
                 const allowed = process.env.EXPECTED_VALUES.split(",").map((s) => s.trim()).filter(Boolean);
                 const actual = field.split(".").reduce((acc, key) => (acc && typeof acc === "object" ? acc[key] : undefined), data);

@@ -65,21 +65,7 @@ jobs:
 
       - name: Lint GitHub Actions workflows with actionlint
         if: inputs.run-actionlint
-        run: |
-          set -euo pipefail
-          if [ ! -d ".github/workflows" ]; then
-            echo "No .github/workflows directory; skipping actionlint."
-            exit 0
-          fi
-          ACTIONLINT_VERSION="1.7.12"
-          ACTIONLINT_SHA256="8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
-          BIN_DIR="${RUNNER_TEMP:-/tmp}/actionlint-${ACTIONLINT_VERSION}"
-          mkdir -p "$BIN_DIR"
-          ARCHIVE="${BIN_DIR}/actionlint.tar.gz"
-          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" -o "$ARCHIVE"
-          printf '%s  %s\n' "$ACTIONLINT_SHA256" "$ARCHIVE" | sha256sum -c -
-          tar -xzf "$ARCHIVE" -C "$BIN_DIR" actionlint
-          "${BIN_DIR}/actionlint"
+        uses: padgett-andrew/workflows/.github/actions/actionlint-scan@v2
 
       - name: Lint shell scripts with shellcheck
         if: inputs.run-shellcheck
@@ -92,7 +78,7 @@ jobs:
           for root in "${ROOTS[@]}"; do
             [ -e "$root" ] || continue
             while IFS= read -r -d '' file; do
-              if [[ "$file" == *.sh ]] || head -n 1 "$file" 2>/dev/null | grep -qE '^#!.*\b(ba|da|k|z)?sh\b'; then
+              if [[ "$file" == *.sh ]] || head -n 1 "$file" 2>/dev/null | grep -qE '^#!.*\b(ba|da|k)?sh\b'; then
                 SCRIPTS+=("$file")
               fi
             done < <(find "$root" -type f -print0)
@@ -109,9 +95,32 @@ jobs:
           SHELL_PATHS: ${{ inputs.shell-paths }}
         run: |
           set -euo pipefail
-          if ! command -v shfmt >/dev/null 2>&1; then
-            echo "::error::shfmt is not installed on runner; install shfmt or set run-shfmt: false."
-            exit 1
+          SHFMT_BIN="$(command -v shfmt || true)"
+          if [ -z "$SHFMT_BIN" ]; then
+            SHFMT_VERSION="3.15.0"
+            ARCH="$(uname -m)"
+            case "$ARCH" in
+              x86_64|amd64)
+                SHFMT_ARCH="amd64"
+                SHFMT_SHA256="f2492d84c0608cccadabf7b1f94f0b669352f17c5d19ecac5f1418b6835f5e41"
+                ;;
+              aarch64|arm64)
+                SHFMT_ARCH="arm64"
+                SHFMT_SHA256="80d76b688845a088c186a33842ab92678de473535e8c4a52a8777d0c69bd435a"
+                ;;
+              *)
+                echo "::error::Unsupported architecture for shfmt: ${ARCH}"
+                exit 1
+                ;;
+            esac
+            BIN_DIR="${RUNNER_TEMP:-/tmp}/shfmt-${SHFMT_VERSION}-${SHFMT_ARCH}"
+            SHFMT_BIN="${BIN_DIR}/shfmt"
+            if [ ! -x "$SHFMT_BIN" ]; then
+              mkdir -p "$BIN_DIR"
+              curl -fsSL "https://github.com/mvdan/sh/releases/download/v${SHFMT_VERSION}/shfmt_v${SHFMT_VERSION}_linux_${SHFMT_ARCH}" -o "$SHFMT_BIN"
+              printf '%s  %s\n' "$SHFMT_SHA256" "$SHFMT_BIN" | sha256sum -c -
+              chmod +x "$SHFMT_BIN"
+            fi
           fi
           read -r -a ROOTS <<< "$SHELL_PATHS"
           EXISTING=()
@@ -119,7 +128,7 @@ jobs:
             [ -e "$root" ] && EXISTING+=("$root")
           done
           if [ "${#EXISTING[@]}" -gt 0 ]; then
-            shfmt -d "${EXISTING[@]}"
+            "$SHFMT_BIN" -d "${EXISTING[@]}"
           fi
 
       - name: Validate Docker Compose configurations
@@ -151,6 +160,10 @@ jobs:
             echo "Validating ${compose_file} ..."
             docker compose -f "$compose_file" config -q
           done < <(find "$COMPOSE_DIR" -maxdepth 3 \( -name 'compose.yaml' -o -name 'compose.yml' -o -name 'docker-compose*.yml' -o -name 'docker-compose*.yaml' \) -print0 | sort -z)
+          if [ "$COUNT" -eq 0 ]; then
+            echo "::error::No Docker Compose files found under '$COMPOSE_DIR'."
+            exit 1
+          fi
           echo "Validated ${COUNT} Docker Compose file(s)."
 
       - name: Custom ops verification command

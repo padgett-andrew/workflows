@@ -33,7 +33,7 @@ on:
         required: false
         default: ""
       attest-provenance:
-        description: Generate signed GitHub build provenance attestation for the pushed image digest
+        description: Generate signed GitHub build provenance attestation for public repository images
         type: boolean
         required: false
         default: true
@@ -66,9 +66,12 @@ jobs:
     name: Build & Push GHCR (${{ inputs.image-name }})
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.timeout-minutes }}
+    concurrency:
+      group: docker-publish-${{ github.repository }}-${{ inputs.image-name }}-${{ github.ref }}
+      cancel-in-progress: false
     outputs:
       digest: ${{ steps.build.outputs.digest }}
-      sha-tag: ${{ steps.resolve.outputs.sha_tag }}
+      sha-tag: ${{ steps.sha_tag.outputs.value }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -78,20 +81,21 @@ jobs:
         env:
           RAW_IMAGE: ${{ inputs.image-name }}
           REPO_OWNER: ${{ github.repository_owner }}
-          COMMIT_SHA: ${{ github.sha }}
           PUSH_LATEST: ${{ inputs.push-latest }}
           SEMVER_TAG: ${{ inputs.semver-tag }}
         run: |
           set -euo pipefail
-          if [[ "$RAW_IMAGE" == *"/"* ]]; then
-            FULL_NAME="$(printf '%s' "$RAW_IMAGE" | tr '[:upper:]' '[:lower:]')"
+          NORMALIZED="$(printf '%s' "$RAW_IMAGE" | tr '[:upper:]' '[:lower:]')"
+          NORMALIZED="${NORMALIZED#ghcr.io/}"
+          if [[ "$NORMALIZED" == *"/"* ]]; then
+            FULL_NAME="$NORMALIZED"
           else
-            FULL_NAME="$(printf '%s/%s' "$REPO_OWNER" "$RAW_IMAGE" | tr '[:upper:]' '[:lower:]')"
+            FULL_NAME="$(printf '%s/%s' "$REPO_OWNER" "$NORMALIZED" | tr '[:upper:]' '[:lower:]')"
           fi
-          SHORT_SHA="${COMMIT_SHA:0:7}"
+          CACHE_SCOPE="$(printf '%s' "$FULL_NAME" | tr -cs 'a-z0-9._-' '-' | sed 's/^-//; s/-$//')"
           {
             echo "full_image=ghcr.io/${FULL_NAME}"
-            echo "sha_tag=ghcr.io/${FULL_NAME}:sha-${SHORT_SHA}"
+            echo "cache_scope=${CACHE_SCOPE}"
             echo "meta_tags<<EOF_TAGS"
             echo "type=sha,prefix=sha-"
             if [ "$PUSH_LATEST" = "true" ]; then
@@ -124,6 +128,19 @@ jobs:
           images: ${{ steps.resolve.outputs.full_image }}
           tags: ${{ steps.resolve.outputs.meta_tags }}
 
+      - name: Resolve immutable sha tag from metadata
+        id: sha_tag
+        env:
+          META_TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -euo pipefail
+          SHA_TAG="$(printf '%s\n' "$META_TAGS" | grep -E ':sha-[0-9a-f]+$' | head -n1 || true)"
+          if [ -z "$SHA_TAG" ]; then
+            echo "::error::Failed to extract sha-* tag from docker/metadata-action output."
+            exit 1
+          fi
+          echo "value=${SHA_TAG}" >> "$GITHUB_OUTPUT"
+
       - name: Build and push multi-arch image
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -134,11 +151,11 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=${{ steps.resolve.outputs.cache_scope }}
+          cache-to: type=gha,mode=max,scope=${{ steps.resolve.outputs.cache_scope }}
 
       - name: Attest build provenance
-        if: inputs.attest-provenance
+        if: inputs.attest-provenance && !github.event.repository.private
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ steps.resolve.outputs.full_image }}

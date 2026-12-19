@@ -1,21 +1,28 @@
+import fs from "node:fs";
 import path from "node:path";
-import { DEFAULT_CONFIG, loadConfig, mergeConfig } from "./config.mjs";
+import { DEFAULT_CONFIG, loadConfig, mergeConfig, validateConfig } from "./config.mjs";
 import { checkDocs } from "./docs.mjs";
 import { createIssue, formatGithubAnnotation, formatIssue, summarizeResults } from "./format.mjs";
 import { checkHygiene } from "./hygiene.mjs";
-import { checkMigrations } from "./migrations.mjs";
+import { checkMigrations, maskSqlCommentsAndStrings } from "./migrations.mjs";
 import { checkSizes, countLines, parsePositiveInt } from "./sizes.mjs";
+import { checkWorkflows } from "./workflows.mjs";
 
-const ALL_CHECKS = ["sizes", "hygiene", "docs", "migrations"];
+const ALL_CHECKS = ["sizes", "hygiene", "docs", "migrations", "workflows"];
 
 export function runChecks({
   cwd = process.cwd(),
   checks = ALL_CHECKS,
   overrides = {},
   now = new Date(),
+  strict = false,
 } = {}) {
   const absCwd = path.resolve(cwd);
-  const { config, error } = loadConfig(absCwd, overrides);
+  if (!fs.existsSync(absCwd) || !fs.statSync(absCwd).isDirectory()) {
+    throw new Error(`Working directory does not exist or is not a directory: "${absCwd}"`);
+  }
+
+  const { config, error, explicit } = loadConfig(absCwd, overrides);
 
   if (error) {
     const configResult = {
@@ -27,15 +34,15 @@ export function runChecks({
           severity: "error",
           file: "standards.json",
           line: 1,
-          what: `Invalid JSON in standards.json (${error})`,
-          why: "padgett-check cannot apply repository-specific budgets when standards.json fails to parse",
-          fix: "Fix the JSON syntax error in standards.json and re-run padgett-check.",
+          what: `Invalid standards.json (${error})`,
+          why: "padgett-check cannot apply repository-specific budgets when standards.json is malformed or has unknown fields",
+          fix: "Fix the schema or JSON syntax error in standards.json and re-run padgett-check.",
         }),
       ],
     };
     return {
       results: [configResult],
-      ...summarizeResults([configResult]),
+      ...summarizeResults([configResult], { strict }),
     };
   }
 
@@ -43,18 +50,24 @@ export function runChecks({
   const results = [];
 
   for (const name of requested) {
-    if (name === "sizes") results.push(checkSizes(absCwd, config.sizes, { now }));
-    else if (name === "hygiene") results.push(checkHygiene(absCwd, config.hygiene));
-    else if (name === "docs") results.push(checkDocs(absCwd, config.docs));
-    else if (name === "migrations") results.push(checkMigrations(absCwd, config.migrations));
-    else {
+    if (name === "sizes") {
+      results.push(checkSizes(absCwd, config.sizes, { now, explicitRoots: explicit.roots }));
+    } else if (name === "hygiene") {
+      results.push(checkHygiene(absCwd, config.hygiene, { explicit }));
+    } else if (name === "docs") {
+      results.push(checkDocs(absCwd, config.docs));
+    } else if (name === "migrations") {
+      results.push(checkMigrations(absCwd, config.migrations));
+    } else if (name === "workflows") {
+      results.push(checkWorkflows(absCwd, config.workflows));
+    } else {
       throw new Error(`Unknown check "${name}". Expected one of: ${ALL_CHECKS.join(", ")}`);
     }
   }
 
   return {
     results,
-    ...summarizeResults(results),
+    ...summarizeResults(results, { strict }),
   };
 }
 
@@ -64,13 +77,16 @@ export {
   checkHygiene,
   checkMigrations,
   checkSizes,
+  checkWorkflows,
   countLines,
   createIssue,
   DEFAULT_CONFIG,
   formatGithubAnnotation,
   formatIssue,
   loadConfig,
+  maskSqlCommentsAndStrings,
   mergeConfig,
   parsePositiveInt,
   summarizeResults,
+  validateConfig,
 };

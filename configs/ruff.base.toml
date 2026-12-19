@@ -1,7 +1,7 @@
 # Reference Python Ruff configuration for padgett-andrew Python repositories.
 # Copy the [tool.ruff*] tables into pyproject.toml (or reference via `extend`).
 
-line-length = 100
+line-length = 115
 target-version = "py312"
 
 [lint]
@@ -24,7 +24,7 @@ select = [
 max-complexity = 12
 
 [lint.pylint]
-max-args = 7
+max-args = 6
 max-branches = 12
 max-returns = 6
 max-statements = 50

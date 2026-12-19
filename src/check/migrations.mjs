@@ -3,21 +3,128 @@ import path from "node:path";
 import { createIssue } from "./format.mjs";
 import { toPosix } from "./glob.mjs";
 
-const DESTRUCTIVE_PATTERNS = [
+const GLOBAL_PATTERNS = [
   { label: "DROP TABLE", regex: /\bDROP\s+TABLE\b/gi },
   { label: "DROP COLUMN", regex: /\bDROP\s+COLUMN\b/gi },
   { label: "TRUNCATE", regex: /\bTRUNCATE\b(?:\s+TABLE)?/gi },
-  { label: "ALTER COLUMN ... TYPE", regex: /\bALTER\s+COLUMN\b[^;]{0,80}\bTYPE\b/gi },
   { label: "RENAME COLUMN", regex: /\bRENAME\s+COLUMN\b/gi },
-  { label: "ALTER TABLE ... RENAME TO", regex: /\bALTER\s+TABLE\b[^;]{0,120}\bRENAME\s+TO\b/gi },
 ];
 
+const ALTER_TABLE_PATTERNS = [
+  {
+    label: "DROP COLUMN",
+    regex:
+      /\bDROP\s+(?:IF\s+EXISTS\s+)?(?!COLUMN\b|CONSTRAINT\b|DEFAULT\b|NOT\s+NULL\b|EXPRESSION\b|IDENTITY\b|TABLE\b|INDEX\b|TRIGGER\b|POLICY\b|RULE\b|VIEW\b|STATISTICS\b)(?:"[^"]+"|[A-Za-z_][A-Za-z0-9_$]*)/gi,
+  },
+  {
+    label: "ALTER COLUMN ... TYPE",
+    regex:
+      /\bALTER\s+(?:COLUMN\s+)?(?:"[^"]+"|[A-Za-z_][A-Za-z0-9_$]*)\s+(?:SET\s+DATA\s+)?TYPE\b/gi,
+  },
+  {
+    label: "RENAME COLUMN",
+    regex: /\bRENAME\s+(?!COLUMN\b|CONSTRAINT\b|TO\b)(?:"[^"]+"|[A-Za-z_][A-Za-z0-9_$]*)\s+TO\b/gi,
+  },
+  {
+    label: "ALTER TABLE ... RENAME TO",
+    regex: /\bALTER\s+TABLE\b[\s\S]*?\bRENAME\s+TO\b/gi,
+  },
+];
+
+function consumeLineComment(sql, start, out) {
+  let i = start;
+  while (i < sql.length && sql[i] !== "\n") {
+    out.push(" ");
+    i += 1;
+  }
+  return i;
+}
+
+function consumeBlockComment(sql, start, out) {
+  let depth = 1;
+  let i = start + 2;
+  out.push(" ", " ");
+  while (i < sql.length && depth > 0) {
+    if (sql[i] === "/" && sql[i + 1] === "*") {
+      depth += 1;
+      out.push(" ", " ");
+      i += 2;
+    } else if (sql[i] === "*" && sql[i + 1] === "/") {
+      depth -= 1;
+      out.push(" ", " ");
+      i += 2;
+    } else {
+      out.push(sql[i] === "\n" ? "\n" : " ");
+      i += 1;
+    }
+  }
+  return i;
+}
+
+function consumeSingleQuotedString(sql, start, out) {
+  const prev = start > 0 ? sql[start - 1] : "";
+  const prevPrev = start > 1 ? sql[start - 2] : "";
+  const isEscapeStr = (prev === "e" || prev === "E") && !/[A-Za-z0-9_$]/.test(prevPrev);
+  let i = start + 1;
+  out.push("'");
+  while (i < sql.length) {
+    const c = sql[i];
+    if (isEscapeStr && c === "\\" && i + 1 < sql.length) {
+      out.push(" ", sql[i + 1] === "\n" ? "\n" : " ");
+      i += 2;
+    } else if (c === "'" && sql[i + 1] === "'") {
+      out.push(" ", " ");
+      i += 2;
+    } else if (c === "'") {
+      out.push("'");
+      return i + 1;
+    } else {
+      out.push(c === "\n" ? "\n" : " ");
+      i += 1;
+    }
+  }
+  return i;
+}
+
 /**
- * Strips SQL comments while preserving newlines so line offsets remain exact.
+ * Character-level SQL lexer that masks `--` line comments, nested `/* *\/` block comments,
+ * and single-quoted string literals (`'...'` and `E'...'`) while preserving exact `\n` offsets.
  */
-function stripSqlCommentsPreserveLines(sql) {
-  const withoutBlock = sql.replace(/\/\*[\s\S]*?\*\//g, (match) => match.replace(/[^\n]/g, " "));
-  return withoutBlock.replace(/--.*$/gm, (match) => " ".repeat(match.length));
+export function maskSqlCommentsAndStrings(sql) {
+  const out = [];
+  let i = 0;
+
+  while (i < sql.length) {
+    const ch = sql[i];
+    const next = sql[i + 1];
+    if (ch === "-" && next === "-") {
+      i = consumeLineComment(sql, i, out);
+    } else if (ch === "/" && next === "*") {
+      i = consumeBlockComment(sql, i, out);
+    } else if (ch === "'") {
+      i = consumeSingleQuotedString(sql, i, out);
+    } else {
+      out.push(ch);
+      i += 1;
+    }
+  }
+
+  return out.join("");
+}
+
+function splitStatements(maskedSql) {
+  const statements = [];
+  let start = 0;
+  for (let i = 0; i < maskedSql.length; i += 1) {
+    if (maskedSql[i] === ";") {
+      statements.push({ text: maskedSql.slice(start, i), offset: start });
+      start = i + 1;
+    }
+  }
+  if (start < maskedSql.length) {
+    statements.push({ text: maskedSql.slice(start), offset: start });
+  }
+  return statements;
 }
 
 /**
@@ -74,17 +181,22 @@ function parseSafetyAnnotation(raw, allowMarkers) {
   return { allowed: false, missingReasonLine: null, marker: null };
 }
 
-function parseNumericPrefix(fileName) {
-  const match = /^(\d+)_/.exec(fileName);
+function parseNumericPrefix(relInsideDir) {
+  const firstSegment = toPosix(relInsideDir).split("/")[0] ?? "";
+  const match = /^(\d+)[_-]/.exec(firstSegment);
   return match ? Number.parseInt(match[1], 10) : Number.POSITIVE_INFINITY;
+}
+
+function normalizeDirKey(dir) {
+  return toPosix(dir).replace(/^\.\//, "").replace(/\/+$/, "");
 }
 
 function collectMigrationDirs(cwd, config) {
   const dirs = [];
   const seen = new Set();
   for (const rel of [...(config.drizzleDirs ?? []), ...(config.gooseDirs ?? [])]) {
-    const norm = toPosix(rel).replace(/\/$/, "");
-    if (seen.has(norm)) continue;
+    const norm = normalizeDirKey(rel);
+    if (!norm || seen.has(norm)) continue;
     const abs = path.join(cwd, norm);
     if (fs.existsSync(abs) && fs.statSync(abs).isDirectory()) {
       seen.add(norm);
@@ -92,6 +204,21 @@ function collectMigrationDirs(cwd, config) {
     }
   }
   return dirs;
+}
+
+function collectSqlFiles(absDir, relBase = "") {
+  const found = [];
+  for (const entry of fs.readdirSync(absDir, { withFileTypes: true })) {
+    if (entry.name.startsWith(".") || entry.name === "meta") continue;
+    const abs = path.join(absDir, entry.name);
+    const relInside = relBase ? `${relBase}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) {
+      found.push(...collectSqlFiles(abs, relInside));
+    } else if (entry.isFile() && entry.name.endsWith(".sql")) {
+      found.push({ abs, relInside });
+    }
+  }
+  return found.sort((a, b) => a.relInside.localeCompare(b.relInside));
 }
 
 function auditMigrationFile(relPath, raw, allowMarkers, issues) {
@@ -115,28 +242,43 @@ function auditMigrationFile(relPath, raw, allowMarkers, issues) {
 
   if (annotation.allowed) return;
 
-  const stripped = stripSqlCommentsPreserveLines(activeSection);
-  for (const { label, regex } of DESTRUCTIVE_PATTERNS) {
-    regex.lastIndex = 0;
-    for (const match of stripped.matchAll(regex)) {
-      issues.push(
-        createIssue({
-          ruleId: "MIGRATION_DESTRUCTIVE_SQL",
-          severity: "error",
-          file: relPath,
-          line: lineNumberAt(stripped, match.index ?? 0),
-          what: `Destructive SQL (${label}) found in forward migration`,
-          why: "Destructive schema changes break zero-downtime deploys and automated rollbacks",
-          fix: `Refactor to expand-and-contract, or annotate ${relPath} with '-- safe-migration: <reason>' once live code no longer reads the old schema.`,
-        })
-      );
+  const masked = maskSqlCommentsAndStrings(activeSection);
+  const fileIssues = [];
+
+  for (const stmt of splitStatements(masked)) {
+    if (!stmt.text.trim()) continue;
+    const isAlterTable = /\bALTER\s+TABLE\b/i.test(stmt.text);
+    const patterns = isAlterTable ? [...GLOBAL_PATTERNS, ...ALTER_TABLE_PATTERNS] : GLOBAL_PATTERNS;
+
+    for (const { label, regex } of patterns) {
+      regex.lastIndex = 0;
+      for (const match of stmt.text.matchAll(regex)) {
+        const absOffset = stmt.offset + (match.index ?? 0);
+        fileIssues.push(
+          createIssue({
+            ruleId: "MIGRATION_DESTRUCTIVE_SQL",
+            severity: "error",
+            file: relPath,
+            line: lineNumberAt(masked, absOffset),
+            what: `Destructive SQL (${label}) found in forward migration`,
+            why: "Destructive schema changes break zero-downtime deploys and automated rollbacks",
+            fix: `Refactor to expand-and-contract, or annotate ${relPath} with '-- safe-migration: <reason>' once live code no longer reads the old schema.`,
+          })
+        );
+      }
     }
   }
+
+  fileIssues.sort((a, b) => a.line - b.line || a.what.localeCompare(b.what));
+  issues.push(...fileIssues);
 }
 
 export function checkMigrations(cwd, config) {
   const dirs = collectMigrationDirs(cwd, config);
-  const grandfathered = config.grandfatheredMaxPrefix ?? {};
+  const grandfathered = new Map();
+  for (const [k, v] of Object.entries(config.grandfatheredMaxPrefix ?? {})) {
+    grandfathered.set(normalizeDirKey(k), Number(v));
+  }
   const allowMarkers = config.allowMarkers ?? [
     "-- safe-migration:",
     "-- allow-destructive-migration",
@@ -145,17 +287,12 @@ export function checkMigrations(cwd, config) {
   let checkedCount = 0;
 
   for (const dir of dirs) {
-    const maxGrandfathered = Number(grandfathered[dir.rel] ?? -1);
-    const sqlFiles = fs
-      .readdirSync(dir.abs)
-      .filter((f) => f.endsWith(".sql"))
-      .sort();
-
-    for (const fileName of sqlFiles) {
+    const maxGrandfathered = grandfathered.get(dir.rel) ?? -1;
+    for (const { abs, relInside } of collectSqlFiles(dir.abs)) {
       checkedCount += 1;
-      if (parseNumericPrefix(fileName) <= maxGrandfathered) continue;
-      const raw = fs.readFileSync(path.join(dir.abs, fileName), "utf8");
-      auditMigrationFile(`${dir.rel}/${fileName}`, raw, allowMarkers, issues);
+      if (parseNumericPrefix(relInside) <= maxGrandfathered) continue;
+      const raw = fs.readFileSync(abs, "utf8");
+      auditMigrationFile(`${dir.rel}/${relInside}`, raw, allowMarkers, issues);
     }
   }
 

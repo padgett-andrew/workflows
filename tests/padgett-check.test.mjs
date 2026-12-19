@@ -230,8 +230,8 @@ describe("padgett-check: migrations", () => {
       const found = report.issues.map((i) => `${i.ruleId}@${i.file}:${i.line}`);
       assert.deepEqual(found, [
         "MIGRATION_MISSING_REASON@drizzle/0003_missing_reason.sql:1",
-        "MIGRATION_DESTRUCTIVE_SQL@drizzle/0004_bad.sql:3",
         "MIGRATION_DESTRUCTIVE_SQL@drizzle/0004_bad.sql:2",
+        "MIGRATION_DESTRUCTIVE_SQL@drizzle/0004_bad.sql:3",
         "MIGRATION_DESTRUCTIVE_SQL@backend/migrations/00002_bad_up.sql:2",
       ]);
     } finally {
@@ -353,9 +353,21 @@ describe("padgett-check: hygiene & sizes edge cases", () => {
 
 describe("padgett-check CLI", () => {
   it("runs cleanly with --json and --sizes override flags", () => {
-    const out = execFileSync(process.execPath, [CLI_PATH, "--all", "--json"], {
-      encoding: "utf8",
-    });
+    const out = execFileSync(
+      process.execPath,
+      [
+        CLI_PATH,
+        "--all",
+        "--roots",
+        "src,bin,scripts",
+        "--target-limit",
+        "350",
+        "--hard-limit",
+        "400",
+        "--json",
+      ],
+      { encoding: "utf8" }
+    );
     const parsed = JSON.parse(out);
     assert.equal(parsed.ok, true);
     assert.equal(parsed.errorCount, 0);

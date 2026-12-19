@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
+import { checkWorkflows } from "../src/check/index.mjs";
 
 const REPO_ROOT = path.resolve(".");
 const WORKFLOWS_DIR = path.join(REPO_ROOT, ".github/workflows");
@@ -17,12 +18,60 @@ function listYamlFiles(dir) {
   return results.sort();
 }
 
+function extractWorkflowCallSection(yamlText, sectionName) {
+  const lines = yamlText.split(/\r?\n/);
+  const keys = [];
+  let inCall = false;
+  let inSection = false;
+  let sectionIndent = null;
+  let keyIndent = null;
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const indent = line.match(/^ */)[0].length;
+
+    if (!inCall) {
+      if (/^workflow_call:\s*$/.test(trimmed)) inCall = true;
+      continue;
+    }
+    if (indent === 0) break;
+
+    if (!inSection) {
+      if (trimmed === `${sectionName}:`) {
+        inSection = true;
+        sectionIndent = indent;
+      }
+      continue;
+    }
+
+    if (indent <= sectionIndent) {
+      inSection = false;
+      continue;
+    }
+
+    keyIndent ??= indent;
+    if (indent === keyIndent) {
+      const m = /^([a-zA-Z0-9_-]+):/.exec(trimmed);
+      if (m) keys.push(m[1]);
+    }
+  }
+
+  return keys.sort();
+}
+
 describe("GitHub Actions workflows & composite actions invariants", () => {
   const workflowFiles = listYamlFiles(WORKFLOWS_DIR);
   const actionFiles = listYamlFiles(ACTIONS_DIR);
   const allYaml = [...workflowFiles, ...actionFiles];
 
-  it("includes every expected v2 reusable workflow and composite action", () => {
+  it("includes every expected v2 reusable workflow and composite action, and removes dependabot.yml", () => {
+    assert.equal(
+      fs.existsSync(path.join(REPO_ROOT, ".github/dependabot.yml")),
+      false,
+      "Duplicate .github/dependabot.yml must not coexist with renovate.json"
+    );
+
     const wfNames = workflowFiles.map((f) => path.basename(f));
     for (const expected of [
       "cf-deploy.yml",
@@ -41,70 +90,70 @@ describe("GitHub Actions workflows & composite actions invariants", () => {
     }
 
     const actionNames = actionFiles.map((f) => path.basename(path.dirname(f)));
-    for (const expected of ["cf-preview-core", "check-sizes", "gitleaks-scan", "go-verify-core"]) {
+    for (const expected of [
+      "actionlint-scan",
+      "cf-preview-core",
+      "check-sizes",
+      "gitleaks-scan",
+      "go-verify-core",
+    ]) {
       assert.ok(actionNames.includes(expected), `Missing composite action ${expected}`);
     }
   });
 
-  it("pins every third-party uses: action to a 40-char commit SHA", () => {
-    const usesRegex = /^\s*(?:-\s+)?uses:\s*([^\s#]+)/;
-    for (const file of allYaml) {
-      const rel = path.relative(REPO_ROOT, file);
-      const lines = fs.readFileSync(file, "utf8").split(/\r?\n/);
-      lines.forEach((line, idx) => {
-        assert.equal(line.includes("\t"), false, `${rel}:${idx + 1} must not contain hard tabs`);
-        const m = usesRegex.exec(line);
-        if (!m) return;
-        const ref = m[1];
-        if (ref.startsWith("./")) return;
-        if (ref.startsWith("padgett-andrew/workflows/")) {
-          assert.match(ref, /@v2$/, `${rel}:${idx + 1} internal ref must target @v2`);
-          return;
-        }
-        assert.match(
-          ref,
-          /@[0-9a-f]{40}$/,
-          `${rel}:${idx + 1} third-party action "${ref}" must pin a 40-char commit SHA`
-        );
-      });
-    }
+  it("passes padgett-check --workflows (40-char SHA + # vX.Y.Z, permissions, timeouts, no injection)", () => {
+    const result = checkWorkflows(REPO_ROOT, {});
+    assert.deepEqual(
+      result.issues,
+      [],
+      `Expected zero workflow issues, found: ${JSON.stringify(result.issues, null, 2)}`
+    );
   });
 
-  it("never references secrets.* inside if: conditions or uses Date.now() GITHUB_ENV delimiters", () => {
+  it("enforces hard-tab absence, no Date.now() delimiters, and concurrency on key workflows", () => {
     for (const file of allYaml) {
       const rel = path.relative(REPO_ROOT, file);
       const text = fs.readFileSync(file, "utf8");
-      assert.equal(
-        /^\s*if:.*\bsecrets\./m.test(text),
-        false,
-        `${rel} must not reference secrets.* inside an if: expression`
-      );
+      assert.equal(text.includes("\t"), false, `${rel} must not contain hard tabs`);
       assert.equal(
         text.includes("Date.now()"),
         false,
         `${rel} must use crypto.randomBytes instead of Date.now() for GITHUB_ENV delimiters`
       );
     }
+
+    for (const name of [
+      "cf-deploy.yml",
+      "cf-preview.yml",
+      "cf-verify.yml",
+      "ci.yml",
+      "docker-publish.yml",
+      "go-verify.yml",
+      "ops-verify.yml",
+      "portfolio-audit.yml",
+      "portfolio-health.yml",
+      "python-verify.yml",
+    ]) {
+      const text = fs.readFileSync(path.join(WORKFLOWS_DIR, name), "utf8");
+      assert.match(text, /^\s*concurrency:/m, `${name} must configure concurrency:`);
+    }
   });
 
   it("keeps cf-preview.yml DRY via cf-preview-core and check-sizes delegating to padgett-check", () => {
     const preview = fs.readFileSync(path.join(WORKFLOWS_DIR, "cf-preview.yml"), "utf8");
     assert.ok(preview.includes("padgett-andrew/workflows/.github/actions/cf-preview-core@v2"));
-    assert.equal(
-      preview.includes("npx --no-install wrangler"),
-      false,
-      "cf-preview.yml should delegate upload to core"
-    );
-    assert.ok(
-      preview.split(/\r?\n/).length < 150,
-      "cf-preview.yml should stay concise via cf-preview-core"
+    assert.equal(preview.includes("npx --no-install wrangler"), false);
+    assert.ok(preview.split(/\r?\n/).length < 150);
+    assert.match(
+      preview,
+      /group: cf-preview-\$\{\{ github\.repository \}\}-\$\{\{ inputs\.working-directory \}\}-\$\{\{ inputs\.environment \}\}/
     );
 
     const checkSizes = fs.readFileSync(path.join(ACTIONS_DIR, "check-sizes/action.yml"), "utf8");
     assert.ok(checkSizes.includes("bin/padgett-check.mjs"));
   });
 
-  it("uses multiline masking, atomic --secrets-file, and env unset in cf-deploy.yml", () => {
+  it("hardens cf-deploy.yml, docker-publish.yml, go-verify.yml, ops-verify.yml, portfolio-health.yml, and portfolio-audit.yml", () => {
     const deploy = fs.readFileSync(path.join(WORKFLOWS_DIR, "cf-deploy.yml"), "utf8");
     assert.ok(deploy.includes('crypto.randomBytes(16).toString("hex")'));
     assert.ok(deploy.includes("str.split(/\\r?\\n/)"));
@@ -113,13 +162,203 @@ describe("GitHub Actions workflows & composite actions invariants", () => {
     assert.ok(deploy.includes("DEPLOY_SECRETS_JSON"));
     assert.ok(deploy.includes("unset DEPLOY_SECRETS_JSON"));
     assert.ok(deploy.includes("trap cleanup EXIT"));
-  });
+    assert.ok(deploy.includes("sync-secrets:"));
+    assert.ok(deploy.includes("wrangler-config:"));
+    assert.match(
+      deploy,
+      /group: cf-deploy-\$\{\{ github\.repository \}\}-\$\{\{ inputs\.working-directory \}\}-\$\{\{ inputs\.environment \}\}/
+    );
 
-  it("sets up QEMU before multi-arch Docker Buildx in docker-publish.yml", () => {
     const dockerPub = fs.readFileSync(path.join(WORKFLOWS_DIR, "docker-publish.yml"), "utf8");
     const qemuIdx = dockerPub.indexOf("docker/setup-qemu-action@");
     const buildxIdx = dockerPub.indexOf("docker/setup-buildx-action@");
-    assert.ok(qemuIdx > 0, "docker-publish.yml must configure docker/setup-qemu-action");
-    assert.ok(qemuIdx < buildxIdx, "setup-qemu-action must run before setup-buildx-action");
+    assert.ok(qemuIdx > 0 && qemuIdx < buildxIdx);
+    assert.match(
+      dockerPub,
+      /if:\s*inputs\.attest-provenance && !github\.event\.repository\.private/
+    );
+    assert.match(dockerPub, /cache-from:\s*type=gha,scope=/);
+    assert.match(dockerPub, /cache-to:\s*type=gha,mode=max,scope=/);
+    assert.match(dockerPub, /META_TAGS:\s*\$\{\{\s*steps\.meta\.outputs\.tags\s*\}\}/);
+
+    const goVerify = fs.readFileSync(path.join(WORKFLOWS_DIR, "go-verify.yml"), "utf8");
+    assert.match(goVerify, /image:\s*postgres:17-alpine@sha256:[0-9a-f]{64}/);
+    assert.equal(goVerify.includes("@localhost:5432"), false);
+    assert.ok(goVerify.includes("@127.0.0.1:5432"));
+
+    const opsVerify = fs.readFileSync(path.join(WORKFLOWS_DIR, "ops-verify.yml"), "utf8");
+    assert.ok(opsVerify.includes("padgett-andrew/workflows/.github/actions/actionlint-scan@v2"));
+    assert.equal(opsVerify.includes("(ba|da|k|z)?sh"), false);
+
+    const actionlintScan = fs.readFileSync(
+      path.join(ACTIONS_DIR, "actionlint-scan/action.yml"),
+      "utf8"
+    );
+    assert.ok(actionlintScan.includes('"$ACTIONLINT_BIN" "${FILES[@]}"'));
+
+    const portfolioHealth = fs.readFileSync(
+      path.join(WORKFLOWS_DIR, "portfolio-health.yml"),
+      "utf8"
+    );
+    assert.equal(
+      /https:\/\//.test(portfolioHealth),
+      false,
+      "portfolio-health.yml must drive endpoints from configs/portfolio.json rather than hardcoding URLs"
+    );
+    assert.ok(portfolioHealth.includes("--health-matrix configs/portfolio.json"));
+
+    const portfolioAudit = fs.readFileSync(path.join(WORKFLOWS_DIR, "portfolio-audit.yml"), "utf8");
+    assert.ok(portfolioAudit.includes("gh issue close"));
+  });
+
+  it("preserves backward-compatible v2 workflow_call input/secret/output contracts", () => {
+    const expectedContracts = {
+      "cf-verify.yml": {
+        inputs: [
+          "build-command",
+          "dry-run-command",
+          "install-command",
+          "lint-command",
+          "node-version-file",
+          "post-verify-command",
+          "pre-verify-command",
+          "run-env-guard",
+          "run-gitleaks",
+          "size-check-command",
+          "test-command",
+          "timeout-minutes",
+          "typecheck-command",
+          "verify-command",
+          "working-directory",
+        ],
+      },
+      "cf-preview.yml": {
+        inputs: [
+          "build-command",
+          "build-env-json",
+          "cloudflare-account-id",
+          "comment-pr",
+          "environment",
+          "install-command",
+          "node-version-file",
+          "timeout-minutes",
+          "working-directory",
+          "wrangler-env",
+        ],
+        secrets: ["BUILD_SECRETS_JSON", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN"],
+      },
+      "cf-deploy.yml": {
+        inputs: [
+          "auto-rollback",
+          "build-command",
+          "build-env-json",
+          "cloudflare-account-id",
+          "deploy-command",
+          "environment",
+          "environment-url",
+          "install-command",
+          "node-version-file",
+          "pre-deploy-command",
+          "smoke-expected-json-field",
+          "smoke-expected-json-values",
+          "smoke-follow-redirects",
+          "smoke-url",
+          "sync-secrets",
+          "timeout-minutes",
+          "working-directory",
+          "wrangler-config",
+          "wrangler-env",
+        ],
+        secrets: [
+          "BUILD_SECRETS_JSON",
+          "CLOUDFLARE_ACCOUNT_ID",
+          "CLOUDFLARE_API_TOKEN",
+          "DEPLOY_SECRETS_JSON",
+          "PRE_DEPLOY_SECRETS_JSON",
+        ],
+      },
+      "docker-publish.yml": {
+        inputs: [
+          "attest-provenance",
+          "context",
+          "dockerfile",
+          "image-name",
+          "platforms",
+          "push-latest",
+          "semver-tag",
+          "setup-qemu",
+          "timeout-minutes",
+        ],
+        outputs: ["digest", "sha-tag"],
+      },
+      "go-verify.yml": {
+        inputs: [
+          "build-command",
+          "go-version-file",
+          "golangci-lint-version",
+          "openapi-drift-command",
+          "post-verify-command",
+          "postgres-db",
+          "postgres-password",
+          "postgres-user",
+          "run-gitleaks",
+          "run-golangci-lint",
+          "size-check-command",
+          "test-command",
+          "timeout-minutes",
+          "with-postgres",
+          "working-directory",
+        ],
+      },
+      "python-verify.yml": {
+        inputs: [
+          "post-verify-command",
+          "python-version",
+          "ruff-paths",
+          "run-gitleaks",
+          "run-import-linter",
+          "run-ruff-format",
+          "size-check-command",
+          "sync-command",
+          "test-command",
+          "timeout-minutes",
+          "working-directory",
+        ],
+      },
+      "ops-verify.yml": {
+        inputs: [
+          "compose-dir",
+          "custom-verify-command",
+          "run-actionlint",
+          "run-gitleaks",
+          "run-shellcheck",
+          "run-shfmt",
+          "shell-paths",
+          "timeout-minutes",
+        ],
+      },
+      "health-monitor.yml": {
+        inputs: [
+          "expected-json-field",
+          "expected-json-values",
+          "follow-redirects",
+          "timeout-minutes",
+          "url",
+        ],
+      },
+    };
+
+    for (const [wfFile, contract] of Object.entries(expectedContracts)) {
+      const yamlText = fs.readFileSync(path.join(WORKFLOWS_DIR, wfFile), "utf8");
+      for (const [section, expectedKeys] of Object.entries(contract)) {
+        const actualKeys = extractWorkflowCallSection(yamlText, section);
+        for (const key of expectedKeys) {
+          assert.ok(
+            actualKeys.includes(key),
+            `${wfFile} workflow_call.${section} is missing backward-compatible key "${key}"`
+          );
+        }
+      }
+    }
   });
 });

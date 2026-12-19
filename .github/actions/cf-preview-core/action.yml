@@ -27,7 +27,7 @@ inputs:
     required: false
     default: "{}"
   build-secrets-json:
-    description: Optional JSON object of secret build-time environment variables
+    description: Optional JSON object of secret build-time environment variables (scoped to build step)
     required: false
     default: ""
   cloudflare-api-token:
@@ -88,36 +88,46 @@ runs:
         CMD: ${{ inputs.install-command }}
       run: bash -euo pipefail -c "$CMD"
 
-    - name: Export build-time environment variables
+    - name: Export non-secret build-time environment variables
       if: steps.creds.outputs.configured == 'true'
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       env:
         BUILD_ENV_JSON: ${{ inputs.build-env-json }}
-        BUILD_SECRETS_JSON: ${{ inputs.build-secrets-json }}
       run: |
         set -euo pipefail
         node <<'EOF'
           const crypto = require("node:crypto");
           const fs = require("node:fs");
           const envFile = process.env.GITHUB_ENV;
-          const writeEntries = (raw, mask) => {
-            if (!raw) return;
-            const obj = JSON.parse(raw);
-            for (const [k, v] of Object.entries(obj)) {
-              if (v === undefined || v === null || v === "") continue;
-              const str = String(v);
-              if (mask) {
-                for (const line of str.split(/\r?\n/)) {
-                  if (line.length > 0) console.log(`::add-mask::${line}`);
-                }
-              }
-              const delimiter = `EOF_${crypto.randomBytes(16).toString("hex")}`;
-              fs.appendFileSync(envFile, `${k}<<${delimiter}\n${str}\n${delimiter}\n`);
+          const validKey = /^[A-Za-z_][A-Za-z0-9_]*$/;
+          const blocked = new Set([
+            "PATH",
+            "NODE_OPTIONS",
+            "LD_PRELOAD",
+            "LD_LIBRARY_PATH",
+            "BASH_ENV",
+            "ENV",
+            "IFS",
+            "GITHUB_ENV",
+            "GITHUB_OUTPUT",
+            "GITHUB_PATH",
+          ]);
+          const raw = process.env.BUILD_ENV_JSON;
+          if (!raw) process.exit(0);
+          const obj = JSON.parse(raw);
+          if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
+            throw new Error("build-env-json must be a JSON object");
+          }
+          for (const [k, v] of Object.entries(obj)) {
+            if (!validKey.test(k) || blocked.has(k.toUpperCase())) {
+              throw new Error(`Refusing unsafe environment variable name: ${k}`);
             }
-          };
-          writeEntries(process.env.BUILD_ENV_JSON, false);
-          writeEntries(process.env.BUILD_SECRETS_JSON, true);
+            if (v === undefined || v === null || v === "") continue;
+            const str = String(v);
+            const delimiter = `EOF_${crypto.randomBytes(16).toString("hex")}`;
+            fs.appendFileSync(envFile, `${k}<<${delimiter}\n${str}\n${delimiter}\n`);
+          }
         EOF
 
     - name: Build preview bundle
@@ -128,7 +138,35 @@ runs:
         CMD: ${{ inputs.build-command }}
         ASTRO_TELEMETRY_DISABLED: "1"
         CLOUDFLARE_ENV: ${{ inputs.wrangler-env }}
-      run: bash -euo pipefail -c "$CMD"
+        BUILD_SECRETS_JSON: ${{ inputs.build-secrets-json }}
+      run: |
+        set -euo pipefail
+        node <<'EOF'
+          const { spawnSync } = require("node:child_process");
+          const validKey = /^[A-Za-z_][A-Za-z0-9_]*$/;
+          const blocked = new Set(["PATH", "NODE_OPTIONS", "LD_PRELOAD", "LD_LIBRARY_PATH", "BASH_ENV", "ENV", "IFS"]);
+          const buildEnv = { ...process.env };
+          delete buildEnv.BUILD_SECRETS_JSON;
+          if (process.env.BUILD_SECRETS_JSON) {
+            const obj = JSON.parse(process.env.BUILD_SECRETS_JSON);
+            for (const [k, v] of Object.entries(obj)) {
+              if (!validKey.test(k) || blocked.has(k.toUpperCase())) {
+                throw new Error(`Refusing unsafe build secret key: ${k}`);
+              }
+              if (v === undefined || v === null || v === "") continue;
+              const str = String(v);
+              for (const line of str.split(/\r?\n/)) {
+                if (line.length >= 4) console.log(`::add-mask::${line}`);
+              }
+              buildEnv[k] = str;
+            }
+          }
+          const res = spawnSync("bash", ["-euo", "pipefail", "-c", process.env.CMD], {
+            stdio: "inherit",
+            env: buildEnv,
+          });
+          process.exit(res.status ?? 1);
+        EOF
 
     - name: Upload Cloudflare Worker preview version
       id: upload
@@ -178,7 +216,8 @@ runs:
           HEADING="**Cloudflare Worker Preview Ready**"
         fi
         BODY="$(printf '%s\n%s\n\n- **Preview URL:** %s\n- **Commit:** %s\n' "$MARKER" "$HEADING" "$PREVIEW_URL" "\`${SHORT_SHA}\`")"
-        EXISTING_ID="$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" --paginate --jq ".[] | select(.body | contains(\"${MARKER}\")) | .id" | head -n1 || true)"
+        COMMENTS_JSON="$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" --paginate)"
+        EXISTING_ID="$(printf '%s' "$COMMENTS_JSON" | jq -r --arg marker "$MARKER" '.[] | select((.body // "") | contains($marker)) | .id' | head -n1)"
         if [ -n "$EXISTING_ID" ]; then
           gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${EXISTING_ID}" -f body="$BODY" >/dev/null
         else

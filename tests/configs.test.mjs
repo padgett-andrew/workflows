@@ -7,11 +7,15 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { createSolidEslintConfig } from "../configs/eslint-solid.config.mjs";
 import {
+  auditRepo,
+  extractHealthEndpoints,
   extractTag,
   extractWorkflowRefs,
   formatAuditMarkdown,
+  readPackageDepTags,
   resolveNodeVersionPaths,
 } from "../scripts/portfolio-audit.mjs";
+import { runChecks } from "../src/check/index.mjs";
 
 const require = createRequire(import.meta.url);
 const { createDepcruiseConfig } = require("../configs/depcruise.base.cjs");
@@ -19,7 +23,7 @@ const { createDepcruiseConfig } = require("../configs/depcruise.base.cjs");
 const REPO_ROOT = path.resolve(".");
 
 describe("shared config presets & package manifest", () => {
-  it("parses all JSON presets cleanly", () => {
+  it("parses all JSON presets cleanly and aligns versions across package.json, portfolio.json, and .node-version", () => {
     const jsonFiles = [
       "package.json",
       "biome-manifest.json",
@@ -37,12 +41,23 @@ describe("shared config presets & package manifest", () => {
       const parsed = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, rel), "utf8"));
       assert.equal(typeof parsed, "object", `${rel} must be a JSON object`);
     }
+
+    const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"));
+    const portfolio = JSON.parse(
+      fs.readFileSync(path.join(REPO_ROOT, "configs/portfolio.json"), "utf8")
+    );
+    const nodeVersion = fs.readFileSync(path.join(REPO_ROOT, ".node-version"), "utf8").trim();
+
+    assert.equal(pkg.version, "2.1.0");
+    assert.equal(portfolio.expectedStandardsTag, `v${pkg.version}`);
+    assert.equal(portfolio.expectedNodeMajor, nodeVersion);
+    assert.equal(portfolio.expectedDesignTag, "v1.6.0");
+    assert.match(pkg.peerDependencies["dependency-cruiser"], /\^18\.0\.0/);
   });
 
-  it("declares valid Node ESM exports and Biome 2.6 manifest without mixed export keys", () => {
+  it("declares valid Node ESM exports and Biome 2.6.11 manifest parity", () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"));
     assert.equal(pkg.name, "@apadgett/standards");
-    assert.equal(pkg.version, "2.0.0");
     assert.equal(pkg.type, "module");
     assert.equal(pkg.private, false);
 
@@ -75,13 +90,115 @@ describe("shared config presets & package manifest", () => {
         assert.ok(fs.existsSync(path.join(REPO_ROOT, target)), `Manifest target ${target} missing`);
       }
     }
+
+    const biomeBase = JSON.parse(
+      fs.readFileSync(path.join(REPO_ROOT, "configs/biome.base.json"), "utf8")
+    );
+    const biomeWorker = JSON.parse(
+      fs.readFileSync(path.join(REPO_ROOT, "configs/biome-worker.json"), "utf8")
+    );
+    const ciYaml = fs.readFileSync(path.join(REPO_ROOT, ".github/workflows/ci.yml"), "utf8");
+    assert.equal(biomeBase.$schema, "https://biomejs.dev/schemas/2.6.11/schema.json");
+    assert.equal(biomeWorker.$schema, biomeBase.$schema);
+    assert.ok(ciYaml.includes("@biomejs/biome@2.6.11"));
+    assert.equal(biomeBase.linter.rules.a11y.useSemanticElements, undefined);
+    assert.ok(biomeWorker.overrides[0].includes.includes("src/node/**"));
   });
 
-  it("builds a thin SolidJS 2.0 ESLint flat config without Biome rule overlap", () => {
+  it("configures Renovate to exempt padgett-andrew/workflows from digest pinning and track pinned tools", () => {
+    const renovate = JSON.parse(
+      fs.readFileSync(path.join(REPO_ROOT, "configs/renovate.json"), "utf8")
+    );
+    assert.equal(renovate.minimumReleaseAge, "3 days");
+
+    const wfRule = renovate.packageRules.find(
+      (r) =>
+        r.pinDigests === false &&
+        Array.isArray(r.matchPackageNames) &&
+        r.matchPackageNames.some((p) => p.includes("padgett-andrew") && p.includes("workflows"))
+    );
+    assert.ok(wfRule, "configs/renovate.json must disable pinDigests for padgett-andrew/workflows");
+    assert.equal(wfRule.minimumReleaseAge, null);
+
+    assert.ok(Array.isArray(renovate.customManagers) && renovate.customManagers.length >= 4);
+    const trackedDeps = new Set(renovate.customManagers.map((m) => m.depNameTemplate));
+    for (const dep of [
+      "gitleaks/gitleaks",
+      "rhysd/actionlint",
+      "golangci/golangci-lint",
+      "@biomejs/biome",
+    ]) {
+      assert.ok(trackedDeps.has(dep), `Renovate customManagers should track ${dep}`);
+    }
+
+    // Verify customManager regexes compile and match actual repo files
+    const samples = [
+      ["gitleaks/gitleaks", ".github/actions/gitleaks-scan/action.yml"],
+      ["rhysd/actionlint", ".github/actions/actionlint-scan/action.yml"],
+      ["mvdan/sh", ".github/workflows/ops-verify.yml"],
+      ["golangci/golangci-lint", ".github/workflows/go-verify.yml"],
+      ["@biomejs/biome", "configs/biome.base.json"],
+    ];
+    for (const [dep, relFile] of samples) {
+      const mgr = renovate.customManagers.find((m) => m.depNameTemplate === dep);
+      assert.ok(mgr, `Missing customManager for ${dep}`);
+      const content = fs.readFileSync(path.join(REPO_ROOT, relFile), "utf8");
+      const matched = mgr.matchStrings.some((pat) => new RegExp(pat).test(content));
+      assert.ok(matched, `customManager for ${dep} failed to match ${relFile}`);
+    }
+  });
+
+  it("aligns gitleaks, golangci, ruff reference configs and ensures templates/ARCHITECTURE.md passes docs check", () => {
+    const gitleaks = fs.readFileSync(path.join(REPO_ROOT, "configs/gitleaks.toml"), "utf8");
+    assert.match(gitleaks, /\\\.env\\\.\(example\|template\|sample\)/);
+    assert.match(gitleaks, /\\\.dev\\\.vars\\\.\(example\|template\|sample\)/);
+
+    const golangci = fs.readFileSync(path.join(REPO_ROOT, "configs/golangci.base.yml"), "utf8");
+    assert.match(golangci, /lines:\s*80/);
+    assert.match(golangci, /statements:\s*50/);
+    assert.match(golangci, /min-complexity:\s*4/);
+
+    const ruff = fs.readFileSync(path.join(REPO_ROOT, "configs/ruff.base.toml"), "utf8");
+    assert.match(ruff, /line-length\s*=\s*115/);
+    assert.match(ruff, /max-args\s*=\s*6/);
+
+    // Copy templates/ARCHITECTURE.md into a fresh consumer dir with standard src/ & tests/
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "template-arch-test-"));
+    try {
+      for (const dir of [
+        "src/routes",
+        "src/services",
+        "src/db",
+        "src/providers",
+        "tests/invariants",
+      ]) {
+        fs.mkdirSync(path.join(tmp, dir), { recursive: true });
+      }
+      fs.copyFileSync(
+        path.join(REPO_ROOT, "templates/ARCHITECTURE.md"),
+        path.join(tmp, "ARCHITECTURE.md")
+      );
+      const report = runChecks({ cwd: tmp, checks: ["docs"] });
+      assert.equal(
+        report.ok,
+        true,
+        `Template tripped docs check: ${JSON.stringify(report.issues)}`
+      );
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("builds a thin SolidJS 2.0 ESLint flat config and preserves jsx: true across ecmaFeatures merges", () => {
     const mockSolid = {
       plugins: { solid: { rules: {} } },
       rules: { "solid/reactivity": "error", "solid/no-destructure": "error" },
-      languageOptions: { parserOptions: { ecmaVersion: "latest" } },
+      languageOptions: {
+        parserOptions: {
+          ecmaVersion: "latest",
+          ecmaFeatures: { impliedStrict: true },
+        },
+      },
     };
     const mockParser = { parseForESLint() {} };
 
@@ -98,65 +215,175 @@ describe("shared config presets & package manifest", () => {
     assert.deepEqual(flat[1].files, ["src/**/*.tsx"]);
     assert.equal(flat[1].languageOptions.parser, mockParser);
     assert.equal(flat[1].languageOptions.parserOptions.ecmaFeatures.jsx, true);
+    assert.equal(flat[1].languageOptions.parserOptions.ecmaFeatures.impliedStrict, true);
     assert.equal(flat[1].rules["solid/reactivity"], "error");
     assert.equal(flat[1].rules["solid/jsx-no-undef"], "error");
   });
 
-  it("builds dependency-cruiser config with default rules and custom layers", () => {
+  it("builds dependency-cruiser config with unresolvableAllowlist, orphanExclusions, and string cannotImport", () => {
     const cfg = createDepcruiseConfig({
+      unresolvableAllowlist: ["^astro:", "^virtual:"],
+      orphanExclusions: "^src/server/worker\\.ts$",
       layers: [
         {
           name: "db-no-services",
           from: "^src/db/",
-          cannotImport: ["^src/services/"],
+          cannotImport: "^src/services/",
         },
       ],
     });
     const names = cfg.forbidden.map((r) => r.name);
     assert.deepEqual(names, ["no-circular", "not-to-unresolvable", "no-orphans", "db-no-services"]);
+
+    const unresolvable = cfg.forbidden.find((r) => r.name === "not-to-unresolvable");
+    assert.deepEqual(unresolvable.to.pathNot, ["^astro:", "^virtual:"]);
+
+    const orphans = cfg.forbidden.find((r) => r.name === "no-orphans");
+    assert.ok(orphans.from.pathNot.includes("^src/server/worker\\.ts$"));
+
+    const layer = cfg.forbidden.find((r) => r.name === "db-no-services");
+    assert.equal(layer.to.path, "^src/services/");
+    assert.match(layer.comment, /\^src\/services\//);
     assert.equal(cfg.options.tsPreCompilationDeps, true);
   });
 
-  it("validates portfolio manifest (10 active repos) and audit helpers", () => {
+  it("validates portfolio manifest (10 active repos) and hardened audit helpers", () => {
     const manifest = JSON.parse(
       fs.readFileSync(path.join(REPO_ROOT, "configs/portfolio.json"), "utf8")
     );
     assert.equal(manifest.repos.length, 10);
-    assert.equal(extractTag("github:padgett-andrew/workflows#v2.0.0"), "v2.0.0");
+    assert.equal(manifest.repos.find((r) => r.name === "kantorei")?.usesDesign, true);
+    assert.equal(manifest.repos.find((r) => r.name === "kantorei")?.health, undefined);
+    assert.equal(manifest.repos.find((r) => r.name === "padgett-server")?.usesStandards, true);
+
+    const endpoints = extractHealthEndpoints(manifest);
     assert.deepEqual(
-      extractWorkflowRefs("uses: padgett-andrew/workflows/.github/workflows/cf-verify.yml@v2\n"),
+      endpoints.map((e) => e.name),
+      ["apadgett-com", "personal-finance", "weather", "macros-web", "macros-api"]
+    );
+    assert.equal(
+      endpoints.find((e) => e.name === "macros-web")?.url,
+      "https://macros.apadgett.com/"
+    );
+
+    assert.equal(extractTag("github:padgett-andrew/workflows#v2.1.0"), "v2.1.0");
+    assert.deepEqual(
+      extractWorkflowRefs(
+        [
+          "# uses: padgett-andrew/workflows/.github/workflows/cf-verify.yml@v1",
+          "uses: padgett-andrew/workflows/.github/workflows/cf-verify.yml@v2 # was @v1",
+        ].join("\n")
+      ),
       ["v2"]
     );
+    assert.deepEqual(
+      extractWorkflowRefs("uses: my.org/workflows/.github/workflows/ci.yml@v2\n", "my.org"),
+      ["v2"]
+    );
+    assert.deepEqual(
+      extractWorkflowRefs("uses: myXorg/workflows/.github/workflows/ci.yml@v2\n", "my.org"),
+      []
+    );
+
     const padgettServer = manifest.repos.find((r) => r.name === "padgett-server");
     assert.deepEqual(resolveNodeVersionPaths(padgettServer), [
       ".node-version",
       "stacks/padgett-home/.node-version",
     ]);
-    assert.deepEqual(resolveNodeVersionPaths({ nodeVersionFile: "custom/.node-version" }), [
-      "custom/.node-version",
-    ]);
-    const md = formatAuditMarkdown(manifest, [
-      {
-        name: "weather",
-        tier: 1,
-        node: "`24`",
-        workflows: "`@v2`",
-        standards: "`v2.0.0`",
-        design: "`v1.5.0`",
-        status: "ok",
+
+    // Test multi-packageDir drift & API error vs 404 distinction via mock client
+    const mockClient = {
+      checkRepoAccess: () => ({ status: "ok" }),
+      listWorkflowFiles: () => ({ status: "ok", files: [".github/workflows/ci.yml"] }),
+      fetchFile: (_owner, _repo, filePath) => {
+        if (filePath === ".node-version") return { status: "ok", content: "24\n" };
+        if (filePath === ".github/workflows/ci.yml") {
+          return {
+            status: "ok",
+            content: "uses: padgett-andrew/workflows/.github/workflows/cf-verify.yml@v2\n",
+          };
+        }
+        if (filePath === "package.json") {
+          return {
+            status: "ok",
+            content: JSON.stringify({
+              devDependencies: { "@apadgett/standards": "github:padgett-andrew/workflows#v2.1.0" },
+            }),
+          };
+        }
+        if (filePath === "sub/package.json") {
+          return {
+            status: "ok",
+            content: JSON.stringify({
+              devDependencies: { "@apadgett/standards": "github:padgett-andrew/workflows#v2.0.0" },
+            }),
+          };
+        }
+        return { status: "not_found" };
       },
-    ]);
-    assert.match(md, /\| `weather` \| T1 \|/);
+    };
+
+    const multiDirRepo = {
+      name: "demo-mono",
+      tier: 1,
+      usesNode: true,
+      usesWorkflows: true,
+      usesStandards: true,
+      usesDesign: false,
+      packageDirs: [".", "sub"],
+    };
+    const depTags = readPackageDepTags(
+      "padgett-andrew",
+      multiDirRepo,
+      "@apadgett/standards",
+      mockClient
+    );
+    assert.deepEqual(depTags.tags, ["v2.0.0", "v2.1.0"]);
+
+    const row = auditRepo(manifest, multiDirRepo, mockClient);
+    assert.equal(row.drifted, true);
+    assert.equal(row.errored, false);
+    assert.equal(row.status, "drift: standards");
+
+    const errorClient = {
+      checkRepoAccess: () => ({ status: "ok" }),
+      listWorkflowFiles: () => ({ status: "error", message: "HTTP 500" }),
+      fetchFile: () => ({ status: "error", message: "HTTP 403 rate limit" }),
+    };
+    const errRow = auditRepo(manifest, multiDirRepo, errorClient);
+    assert.equal(errRow.errored, true);
+    assert.equal(errRow.node, "api-error");
+    assert.equal(errRow.workflows, "api-error");
+    assert.equal(errRow.standards, "api-error");
+
+    const md = formatAuditMarkdown(manifest, [row]);
+    assert.match(md, /\| `demo-mono` \| T1 \|/);
   });
 
-  it("resolves biome-manifest.json and legacy ./biome via real Biome 2.6.11 when available", (t) => {
+  it("resolves biome-manifest.json and legacy ./biome via real Biome 2.6.11 (offline-safe locally, strict in CI)", (t) => {
     const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "biome-resolve-test-"));
     try {
-      const res = execFileSync("npx", ["--yes", "@biomejs/biome@2.6.11", "--version"], {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
-      });
-      if (!res.includes("2.6.11")) {
+      const localBin = path.resolve("../padgett-design/node_modules/.bin/biome");
+      const useLocal = fs.existsSync(localBin);
+      const bin = useLocal ? localBin : "npx";
+      const prefixArgs = useLocal ? [] : ["--yes", "@biomejs/biome@2.6.11"];
+
+      let versionOut = "";
+      try {
+        versionOut = execFileSync(bin, [...prefixArgs, "--version"], {
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+      } catch (err) {
+        if (process.env.CI === "true") throw err;
+        t.skip("Biome 2.6.11 unavailable offline");
+        return;
+      }
+
+      if (!versionOut.includes("2.6.11")) {
+        if (process.env.CI === "true") {
+          assert.fail(`Expected Biome 2.6.11 in CI, got: ${versionOut}`);
+        }
         t.skip("Biome 2.6.11 unavailable");
         return;
       }
@@ -182,13 +409,13 @@ describe("shared config presets & package manifest", () => {
             files: { includes: ["src/**"] },
           })
         );
-        const inspect = execFileSync(
-          "npx",
-          ["--yes", "@biomejs/biome@2.6.11", "inspect", "config"],
-          { cwd: workDir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }
-        );
+        const inspect = execFileSync(bin, [...prefixArgs, "inspect", "config"], {
+          cwd: workDir,
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "pipe"],
+        });
         assert.match(inspect, /biome\.base\.json/);
-        execFileSync("npx", ["--yes", "@biomejs/biome@2.6.11", "check", "src/sample.ts"], {
+        execFileSync(bin, [...prefixArgs, "check", "src/sample.ts"], {
           cwd: workDir,
           encoding: "utf8",
           stdio: ["ignore", "pipe", "pipe"],

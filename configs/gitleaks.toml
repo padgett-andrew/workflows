@@ -14,9 +14,9 @@ regexes = [
   '''(?i)test[-_]?token[-_]?placeholder''',
 ]
 paths = [
-  '''(^|/)\.env\.example$''',
-  '''(^|/)\.env\.template$''',
-  '''(^|/)\.dev\.vars\.example$''',
+  '''(^|/)\.env\.(example|template|sample)$''',
+  '''(^|/)[^/]+\.env\.(example|template|sample)$''',
+  '''(^|/)\.dev\.vars\.(example|template|sample)$''',
   '''(^|/)package-lock\.json$''',
   '''(^|/)uv\.lock$''',
   '''(^|/)go\.sum$''',

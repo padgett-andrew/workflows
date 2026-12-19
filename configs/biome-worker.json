@@ -12,6 +12,7 @@
       "includes": [
         "scripts/**",
         "src/scripts/**",
+        "src/node/**",
         "src/server/node.ts",
         "tests/**",
         "**/*.test.*",

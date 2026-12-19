@@ -48,6 +48,16 @@ on:
         type: string
         required: false
         default: ""
+      wrangler-config:
+        description: Optional Wrangler config path (sets --config on deploy/rollback)
+        type: string
+        required: false
+        default: ""
+      sync-secrets:
+        description: Whether to sync DEPLOY_SECRETS_JSON atomically via wrangler deploy --secrets-file
+        type: boolean
+        required: false
+        default: true
       build-env-json:
         description: Optional JSON object of non-secret build-time environment variables
         type: string
@@ -96,7 +106,7 @@ on:
         description: Cloudflare Account ID (optional if passed via inputs.cloudflare-account-id)
         required: false
       BUILD_SECRETS_JSON:
-        description: Optional JSON object of secret build-time environment variables
+        description: Optional JSON object of secret build-time environment variables (scoped to build step)
         required: false
       PRE_DEPLOY_SECRETS_JSON:
         description: Optional JSON object of secrets needed by pre-deploy-command (e.g. DATABASE_URL)
@@ -115,7 +125,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.timeout-minutes }}
     concurrency:
-      group: cf-deploy-${{ github.repository }}-${{ inputs.environment }}
+      group: cf-deploy-${{ github.repository }}-${{ inputs.working-directory }}-${{ inputs.environment }}
       cancel-in-progress: false
     environment:
       name: ${{ inputs.environment }}
@@ -155,33 +165,43 @@ jobs:
           CMD: ${{ inputs.install-command }}
         run: bash -euo pipefail -c "$CMD"
 
-      - name: Export build-time environment variables
+      - name: Export non-secret build-time environment variables
         env:
           BUILD_ENV_JSON: ${{ inputs.build-env-json }}
-          BUILD_SECRETS_JSON: ${{ secrets.BUILD_SECRETS_JSON }}
         run: |
           set -euo pipefail
           node <<'EOF'
             const crypto = require("node:crypto");
             const fs = require("node:fs");
             const envFile = process.env.GITHUB_ENV;
-            const writeEntries = (raw, mask) => {
-              if (!raw) return;
-              const obj = JSON.parse(raw);
-              for (const [k, v] of Object.entries(obj)) {
-                if (v === undefined || v === null || v === "") continue;
-                const str = String(v);
-                if (mask) {
-                  for (const line of str.split(/\r?\n/)) {
-                    if (line.length > 0) console.log(`::add-mask::${line}`);
-                  }
-                }
-                const delimiter = `EOF_${crypto.randomBytes(16).toString("hex")}`;
-                fs.appendFileSync(envFile, `${k}<<${delimiter}\n${str}\n${delimiter}\n`);
+            const validKey = /^[A-Za-z_][A-Za-z0-9_]*$/;
+            const blocked = new Set([
+              "PATH",
+              "NODE_OPTIONS",
+              "LD_PRELOAD",
+              "LD_LIBRARY_PATH",
+              "BASH_ENV",
+              "ENV",
+              "IFS",
+              "GITHUB_ENV",
+              "GITHUB_OUTPUT",
+              "GITHUB_PATH",
+            ]);
+            const raw = process.env.BUILD_ENV_JSON;
+            if (!raw) process.exit(0);
+            const obj = JSON.parse(raw);
+            if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
+              throw new Error("build-env-json must be a JSON object");
+            }
+            for (const [k, v] of Object.entries(obj)) {
+              if (!validKey.test(k) || blocked.has(k.toUpperCase())) {
+                throw new Error(`Refusing unsafe environment variable name: ${k}`);
               }
-            };
-            writeEntries(process.env.BUILD_ENV_JSON, false);
-            writeEntries(process.env.BUILD_SECRETS_JSON, true);
+              if (v === undefined || v === null || v === "") continue;
+              const str = String(v);
+              const delimiter = `EOF_${crypto.randomBytes(16).toString("hex")}`;
+              fs.appendFileSync(envFile, `${k}<<${delimiter}\n${str}\n${delimiter}\n`);
+            }
           EOF
 
       - name: Run pre-deploy command
@@ -194,15 +214,20 @@ jobs:
           set -euo pipefail
           node <<'EOF'
             const { spawnSync } = require("node:child_process");
+            const validKey = /^[A-Za-z_][A-Za-z0-9_]*$/;
+            const blocked = new Set(["PATH", "NODE_OPTIONS", "LD_PRELOAD", "LD_LIBRARY_PATH", "BASH_ENV", "ENV", "IFS"]);
             const extraEnv = { ...process.env };
             delete extraEnv.PRE_DEPLOY_SECRETS_JSON;
             if (process.env.PRE_DEPLOY_SECRETS_JSON) {
               const obj = JSON.parse(process.env.PRE_DEPLOY_SECRETS_JSON);
               for (const [k, v] of Object.entries(obj)) {
+                if (!validKey.test(k) || blocked.has(k.toUpperCase())) {
+                  throw new Error(`Refusing unsafe secret env key: ${k}`);
+                }
                 if (v === undefined || v === null || v === "") continue;
                 const str = String(v);
                 for (const line of str.split(/\r?\n/)) {
-                  if (line.length > 0) console.log(`::add-mask::${line}`);
+                  if (line.length >= 4) console.log(`::add-mask::${line}`);
                 }
                 extraEnv[k] = str;
               }
@@ -220,13 +245,43 @@ jobs:
           CMD: ${{ inputs.build-command }}
           ASTRO_TELEMETRY_DISABLED: "1"
           CLOUDFLARE_ENV: ${{ inputs.wrangler-env }}
-        run: bash -euo pipefail -c "$CMD"
+          BUILD_SECRETS_JSON: ${{ secrets.BUILD_SECRETS_JSON }}
+        run: |
+          set -euo pipefail
+          node <<'EOF'
+            const { spawnSync } = require("node:child_process");
+            const validKey = /^[A-Za-z_][A-Za-z0-9_]*$/;
+            const blocked = new Set(["PATH", "NODE_OPTIONS", "LD_PRELOAD", "LD_LIBRARY_PATH", "BASH_ENV", "ENV", "IFS"]);
+            const buildEnv = { ...process.env };
+            delete buildEnv.BUILD_SECRETS_JSON;
+            if (process.env.BUILD_SECRETS_JSON) {
+              const obj = JSON.parse(process.env.BUILD_SECRETS_JSON);
+              for (const [k, v] of Object.entries(obj)) {
+                if (!validKey.test(k) || blocked.has(k.toUpperCase())) {
+                  throw new Error(`Refusing unsafe build secret key: ${k}`);
+                }
+                if (v === undefined || v === null || v === "") continue;
+                const str = String(v);
+                for (const line of str.split(/\r?\n/)) {
+                  if (line.length >= 4) console.log(`::add-mask::${line}`);
+                }
+                buildEnv[k] = str;
+              }
+            }
+            const res = spawnSync("bash", ["-euo", "pipefail", "-c", process.env.CMD], {
+              stdio: "inherit",
+              env: buildEnv,
+            });
+            process.exit(res.status ?? 1);
+          EOF
 
       - name: Deploy Cloudflare Worker
         id: worker_deploy
         env:
           CMD: ${{ inputs.deploy-command }}
           WRANGLER_ENV: ${{ inputs.wrangler-env }}
+          WRANGLER_CONFIG: ${{ inputs.wrangler-config }}
+          SYNC_SECRETS: ${{ inputs.sync-secrets }}
           CLOUDFLARE_ENV: ${{ inputs.wrangler-env }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || inputs.cloudflare-account-id }}
@@ -242,15 +297,19 @@ jobs:
           trap cleanup EXIT
 
           EXTRA_ARGS=""
-          if [ -n "$WRANGLER_ENV" ] && [[ "$CMD" != *"--env"* ]]; then
+          if [ -n "$WRANGLER_CONFIG" ] && [[ ! "$CMD" =~ (^|[[:space:]])(--config|-c)([[:space:]=]|$) ]]; then
+            EXTRA_ARGS+=" --config $(printf '%q' "$WRANGLER_CONFIG")"
+          fi
+          if [ -n "$WRANGLER_ENV" ] && [[ ! "$CMD" =~ (^|[[:space:]])(--env|-e)([[:space:]=]|$) ]]; then
             EXTRA_ARGS+=" --env $(printf '%q' "$WRANGLER_ENV")"
           fi
 
-          if [ -n "$DEPLOY_SECRETS_JSON" ]; then
+          if [ "$SYNC_SECRETS" = "true" ] && [ -n "$DEPLOY_SECRETS_JSON" ]; then
             SECRETS_FILE="$(mktemp "${RUNNER_TEMP:-/tmp}/wrangler-secrets.XXXXXX.json")"
             chmod 600 "$SECRETS_FILE"
             SECRETS_FILE="$SECRETS_FILE" node <<'EOF'
               const fs = require("node:fs");
+              const validKey = /^[A-Za-z_][A-Za-z0-9_]*$/;
               const raw = JSON.parse(process.env.DEPLOY_SECRETS_JSON || "{}");
               const skip = new Set([
                 "GITHUB_TOKEN",
@@ -264,9 +323,12 @@ jobs:
               for (const [k, v] of Object.entries(raw)) {
                 const upper = k.toUpperCase();
                 if (v === undefined || v === null || v === "" || skip.has(upper) || upper.startsWith("DOPPLER_")) continue;
+                if (!validKey.test(k)) {
+                  throw new Error(`Refusing invalid Worker secret key: ${k}`);
+                }
                 const str = String(v);
                 for (const line of str.split(/\r?\n/)) {
-                  if (line.length > 0) console.log(`::add-mask::${line}`);
+                  if (line.length >= 4) console.log(`::add-mask::${line}`);
                 }
                 filtered[k] = str;
               }
@@ -283,7 +345,15 @@ jobs:
           fi
 
           unset DEPLOY_SECRETS_JSON
-          bash -euo pipefail -c "${CMD}${EXTRA_ARGS}"
+          FINAL_CMD="$CMD"
+          if [ -n "$EXTRA_ARGS" ]; then
+            if [[ "$CMD" =~ ^npm[[:space:]]+run[[:space:]] ]] && [[ "$CMD" != *" -- "* ]]; then
+              FINAL_CMD="${CMD} --${EXTRA_ARGS}"
+            else
+              FINAL_CMD="${CMD}${EXTRA_ARGS}"
+            fi
+          fi
+          bash -euo pipefail -c "$FINAL_CMD"
 
       - name: Post-deploy smoke check
         id: smoke_check
@@ -296,24 +366,27 @@ jobs:
           FOLLOW_REDIRECTS: ${{ inputs.smoke-follow-redirects }}
         run: |
           set -euo pipefail
+          TMP_BODY="$(mktemp "${RUNNER_TEMP:-/tmp}/smoke-body.XXXXXX")"
+          trap 'rm -f "$TMP_BODY"' EXIT
+
           CURL_FLAGS=(-sS --max-time 10)
           if [ "$FOLLOW_REDIRECTS" = "true" ]; then
             CURL_FLAGS+=(-L)
           fi
 
           echo "Checking $SMOKE_URL ..."
+          STATUS="000"
           for attempt in 1 2 3 4 5; do
-            RESPONSE="$(curl "${CURL_FLAGS[@]}" -w '\n%{http_code}' "$SMOKE_URL" || true)"
-            STATUS="$(printf '%s' "$RESPONSE" | tail -n1)"
-            PAYLOAD="$(printf '%s' "$RESPONSE" | sed '$d')"
+            STATUS="$(curl "${CURL_FLAGS[@]}" -o "$TMP_BODY" -w '%{http_code}' "$SMOKE_URL" || true)"
 
             if [ "$STATUS" = "200" ]; then
               if [ -z "$EXPECTED_FIELD" ]; then
                 echo "Smoke check passed on attempt $attempt (HTTP 200)."
                 exit 0
               fi
-              if PAYLOAD="$PAYLOAD" node <<'EOF'
-                const data = JSON.parse(process.env.PAYLOAD);
+              if BODY_FILE="$TMP_BODY" node <<'EOF'
+                const fs = require("node:fs");
+                const data = JSON.parse(fs.readFileSync(process.env.BODY_FILE, "utf8"));
                 const field = process.env.EXPECTED_FIELD;
                 const allowed = process.env.EXPECTED_VALUES.split(",").map((s) => s.trim()).filter(Boolean);
                 const actual = field.split(".").reduce((acc, key) => (acc && typeof acc === "object" ? acc[key] : undefined), data);
@@ -328,8 +401,10 @@ jobs:
               fi
             fi
 
-            echo "Attempt $attempt failed (HTTP ${STATUS:-000}); retrying in 4s..."
-            sleep 4
+            if [ "$attempt" -lt 5 ]; then
+              echo "Attempt $attempt failed (HTTP ${STATUS:-000}); retrying in 4s..."
+              sleep 4
+            fi
           done
 
           echo "::error::Post-deploy smoke check failed for $SMOKE_URL after 5 attempts (last HTTP status: ${STATUS:-000})."
@@ -339,13 +414,17 @@ jobs:
         if: failure() && inputs.auto-rollback && steps.worker_deploy.outcome == 'success' && steps.smoke_check.outcome == 'failure'
         env:
           WRANGLER_ENV: ${{ inputs.wrangler-env }}
+          WRANGLER_CONFIG: ${{ inputs.wrangler-config }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || inputs.cloudflare-account-id }}
         run: |
           set -euo pipefail
           echo "::warning::Post-deploy smoke check failed; rolling back Cloudflare Worker..."
-          if [ -n "$WRANGLER_ENV" ]; then
-            npx --no-install wrangler rollback --yes --env "$WRANGLER_ENV" --message "Auto-rollback: post-deploy smoke check failed"
-          else
-            npx --no-install wrangler rollback --yes --message "Auto-rollback: post-deploy smoke check failed"
+          ARGS=(rollback --yes --message "Auto-rollback: post-deploy smoke check failed")
+          if [ -n "$WRANGLER_CONFIG" ]; then
+            ARGS+=(--config "$WRANGLER_CONFIG")
           fi
+          if [ -n "$WRANGLER_ENV" ]; then
+            ARGS+=(--env "$WRANGLER_ENV")
+          fi
+          npx --no-install wrangler "${ARGS[@]}"

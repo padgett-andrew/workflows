@@ -22,8 +22,7 @@
         "useKeyWithClickEvents": "error",
         "noStaticElementInteractions": "error",
         "noSvgWithoutTitle": "error",
-        "useValidAnchor": "error",
-        "useSemanticElements": "off"
+        "useValidAnchor": "error"
       },
       "complexity": {
         "noExcessiveCognitiveComplexity": {

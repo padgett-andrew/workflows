@@ -100,7 +100,7 @@ jobs:
     timeout-minutes: ${{ inputs.timeout-minutes }}
     environment: ${{ inputs.environment }}
     concurrency:
-      group: cf-preview-${{ github.repository }}-${{ inputs.environment }}-${{ github.ref }}
+      group: cf-preview-${{ github.repository }}-${{ inputs.working-directory }}-${{ inputs.environment }}-${{ github.ref }}
       cancel-in-progress: true
     steps:
       - name: Upload Cloudflare Worker PR preview (${{ inputs.environment }})

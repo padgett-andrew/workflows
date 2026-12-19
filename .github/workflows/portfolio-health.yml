@@ -9,29 +9,40 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: portfolio-health-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  prepare:
+    name: Load Health Endpoints
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      endpoints: ${{ steps.matrix.outputs.endpoints }}
+    steps:
+      - name: Checkout workflows repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+
+      - name: Build health endpoint matrix from configs/portfolio.json
+        id: matrix
+        run: |
+          set -euo pipefail
+          ENDPOINTS="$(node scripts/portfolio-audit.mjs --health-matrix configs/portfolio.json)"
+          echo "endpoints=${ENDPOINTS}" >> "$GITHUB_OUTPUT"
+
   monitor:
     name: Health (${{ matrix.endpoint.name }})
+    needs: prepare
     strategy:
       fail-fast: false
       matrix:
-        endpoint:
-          - name: apadgett-com
-            url: https://apadgett.com/
-            expected_json_field: ""
-            expected_json_values: "ok,healthy"
-          - name: weather
-            url: https://weather.apadgett.com/api/health
-            expected_json_field: status
-            expected_json_values: "ok,healthy"
-          - name: personal-finance
-            url: https://finance.apadgett.com/health
-            expected_json_field: status
-            expected_json_values: "ok,healthy"
-          - name: macros-api
-            url: https://api.macros.apadgett.com/readyz
-            expected_json_field: status
-            expected_json_values: "ok,ready,healthy"
+        endpoint: ${{ fromJson(needs.prepare.outputs.endpoints) }}
     uses: ./.github/workflows/health-monitor.yml
     with:
       url: ${{ matrix.endpoint.url }}
