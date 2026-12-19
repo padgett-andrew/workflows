@@ -48,7 +48,7 @@
       "usesWorkflows": true,
       "packageDirs": ["."],
       "health": {
-        "url": "https://finance.apadgett.com/health",
+        "url": "https://finance.apadgett.com/health?db=1",
         "expectedJsonField": "status",
         "expectedJsonValues": "ok,healthy"
       }
@@ -98,7 +98,12 @@
       "usesDesign": true,
       "usesStandards": true,
       "usesWorkflows": true,
-      "packageDirs": ["."]
+      "packageDirs": ["."],
+      "health": {
+        "url": "https://kantorei.net/api/health",
+        "expectedJsonField": "status",
+        "expectedJsonValues": "ok,healthy"
+      }
     },
     {
       "name": "decision-lab",

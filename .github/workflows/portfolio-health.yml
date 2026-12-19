@@ -50,3 +50,7 @@ jobs:
       expected-json-values: ${{ matrix.endpoint.expected_json_values }}
       follow-redirects: true
       timeout-minutes: 5
+      service-name: ${{ matrix.endpoint.name }}
+    secrets:
+      ALERT_WEBHOOK_URL: ${{ secrets.ALERT_WEBHOOK_URL }}
+      ALERT_WEBHOOK_TOKEN: ${{ secrets.ALERT_WEBHOOK_TOKEN }}

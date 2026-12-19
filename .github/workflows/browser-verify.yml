@@ -1,0 +1,91 @@
+name: Browser & Security Header Verify
+
+on:
+  workflow_call:
+    inputs:
+      target-url:
+        description: Live URL to verify (e.g. Cloudflare Worker PR preview URL)
+        type: string
+        required: true
+      check-headers:
+        description: Run live HTTP security header and HTML sanity checks against target-url
+        type: boolean
+        required: false
+        default: true
+      require-csp:
+        description: Require an enforcing Content-Security-Policy header when check-headers is enabled
+        type: boolean
+        required: false
+        default: true
+      require-hsts:
+        description: Require Strict-Transport-Security with positive max-age when check-headers is enabled
+        type: boolean
+        required: false
+        default: true
+      require-coop:
+        description: Require Cross-Origin-Opener-Policy header when check-headers is enabled
+        type: boolean
+        required: false
+        default: false
+      require-permissions-policy:
+        description: Require Permissions-Policy header when check-headers is enabled
+        type: boolean
+        required: false
+        default: false
+      playwright-command:
+        description: Optional custom Playwright test command in the caller repo (replaces default axe/overflow audit when set)
+        type: string
+        required: false
+        default: ""
+      axe-paths:
+        description: Comma-separated paths on target-url to audit (default /)
+        type: string
+        required: false
+        default: "/"
+      working-directory:
+        description: Working directory for Node/Playwright commands when playwright-command is set
+        type: string
+        required: false
+        default: "."
+      node-version:
+        description: Node.js version to install on the runner
+        type: string
+        required: false
+        default: "24"
+      install-command:
+        description: Dependency install command when playwright-command is set
+        type: string
+        required: false
+        default: "npm ci"
+      timeout-minutes:
+        description: Job timeout in minutes
+        type: number
+        required: false
+        default: 15
+
+permissions:
+  contents: read
+
+jobs:
+  browser-verify:
+    name: Browser Verify (${{ inputs.working-directory == '.' && 'Web' || inputs.working-directory }})
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    concurrency:
+      group: browser-verify-${{ github.repository }}-${{ inputs.working-directory }}-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - name: Run live header and browser verification
+        uses: padgett-andrew/workflows/.github/actions/browser-verify-core@v2
+        with:
+          target-url: ${{ inputs.target-url }}
+          check-headers: ${{ inputs.check-headers }}
+          require-csp: ${{ inputs.require-csp }}
+          require-hsts: ${{ inputs.require-hsts }}
+          require-coop: ${{ inputs.require-coop }}
+          require-permissions-policy: ${{ inputs.require-permissions-policy }}
+          playwright-command: ${{ inputs.playwright-command }}
+          axe-paths: ${{ inputs.axe-paths }}
+          working-directory: ${{ inputs.working-directory }}
+          node-version: ${{ inputs.node-version }}
+          install-command: ${{ inputs.install-command }}

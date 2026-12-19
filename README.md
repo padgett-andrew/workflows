@@ -50,17 +50,19 @@ Every failure prints self-remediating output:
 | Workflow / Action | Purpose |
 | :--- | :--- |
 | `.github/workflows/cf-verify.yml@v2` | Case-insensitive forbidden-file guard, SHA256-verified `gitleaks`, Node setup, unified `verify-command` (or granular lint/typecheck/sizes/build/test/dry-run). |
-| `.github/workflows/cf-preview.yml@v2` | Uploads PR previews (`pr-<N>`) and maintains a sticky PR comment via shared `cf-preview-core`. |
+| `.github/workflows/cf-preview.yml@v2` | Uploads PR previews (`pr-<N>`), exports `outputs.preview-url`, and maintains a sticky PR comment via shared `cf-preview-core`. |
+| `.github/workflows/browser-verify.yml@v2` | Verifies live/preview URLs via HTTP security header & HTML sanity checks plus desktop (`1280x800`) & mobile (`390x844`) Playwright + `@axe-core/playwright` WCAG 2.1 AA audits (or custom `playwright-command`). |
 | `.github/workflows/cf-deploy.yml@v2` | Credential check, optional `pre-deploy-command`, scoped build secrets, optional `sync-secrets`/`wrangler-config`, atomic `wrangler deploy --secrets-file`, smoke check + auto-rollback. |
 | `.github/workflows/go-verify.yml@v2` | `gitleaks`, Go setup, pinned `golangci-lint`, OpenAPI drift, size check, `-race` tests, optional digest-pinned PostgreSQL 17 service container via `go-verify-core`. |
 | `.github/workflows/docker-publish.yml@v2` | Multi-arch (`linux/amd64,linux/arm64`) GHCR build & push (`sha-<short>`, optional `latest`/semver), scoped GHA cache, and provenance attestation on public repos. |
 | `.github/workflows/python-verify.yml@v2` | `gitleaks`, `setup-uv` with scoped lockfile cache, `ruff check`, `ruff format --check`, optional `import-linter`, size check, `pytest`. |
 | `.github/workflows/ops-verify.yml@v2` | `gitleaks`, pinned `actionlint-scan`, `shellcheck`, optional SHA256-verified `shfmt`, Docker Compose `config -q` validation, custom DR/parity check. |
-| `.github/workflows/health-monitor.yml@v2` | Single-endpoint HTTP 200 + JSON field assertion with retries and temp-file response handling. |
-| `.github/workflows/portfolio-health.yml` | Daily scheduled matrix dynamically generated from `configs/portfolio.json`. |
+| `.github/workflows/health-monitor.yml@v2` | Single-endpoint HTTP 200 + JSON field assertion with retries, temp-file response handling, and optional `ALERT_WEBHOOK_URL` / `ALERT_WEBHOOK_TOKEN` push alerting on failure. |
+| `.github/workflows/portfolio-health.yml` | Daily scheduled matrix dynamically generated from `configs/portfolio.json` with optional webhook failure alerting. |
 | `.github/workflows/portfolio-audit.yml` | Weekly cross-repo drift audit across the 10 active repos in `configs/portfolio.json` with auto-closing sticky issue. |
 | `.github/actions/actionlint-scan@v2` | Composite action running SHA256-verified `actionlint` (`amd64` + `arm64`). |
-| `.github/actions/cf-preview-core@v2` | Composite action powering `cf-preview.yml` with scoped build secrets and safe sticky PR comments. |
+| `.github/actions/browser-verify-core@v2` | Composite action powering `browser-verify.yml` (`scripts/check-live-headers.mjs` + `scripts/run-browser-audit.mjs` or custom Playwright command). |
+| `.github/actions/cf-preview-core@v2` | Composite action powering `cf-preview.yml` with scoped build secrets, `preview-url` output, and safe sticky PR comments. |
 | `.github/actions/check-sizes@v2` | Composite action delegating to `bin/padgett-check.mjs --sizes`. |
 | `.github/actions/gitleaks-scan@v2` | SHA256-verified `gitleaks` working-tree scan (`x64` + `arm64`) using repo config or `configs/gitleaks.toml`. |
 | `.github/actions/go-verify-core@v2` | Composite action powering `go-verify.yml` (checkout, `gitleaks`, Go setup, `golangci-lint`, OpenAPI drift, sizes, tests, build). |

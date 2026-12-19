@@ -53,6 +53,10 @@ on:
         type: number
         required: false
         default: 15
+    outputs:
+      preview-url:
+        description: Live Cloudflare Worker PR preview URL (empty if skipped or unavailable)
+        value: ${{ jobs.preview.outputs.preview-url || jobs.preview-env.outputs.preview-url }}
     secrets:
       CLOUDFLARE_API_TOKEN:
         description: Cloudflare API token with Workers Scripts Edit permission
@@ -77,8 +81,11 @@ jobs:
     concurrency:
       group: cf-preview-${{ github.repository }}-${{ inputs.working-directory }}-${{ github.ref }}
       cancel-in-progress: true
+    outputs:
+      preview-url: ${{ steps.preview_core.outputs.preview-url }}
     steps:
       - name: Upload Cloudflare Worker PR preview
+        id: preview_core
         uses: padgett-andrew/workflows/.github/actions/cf-preview-core@v2
         with:
           working-directory: ${{ inputs.working-directory }}
@@ -102,8 +109,11 @@ jobs:
     concurrency:
       group: cf-preview-${{ github.repository }}-${{ inputs.working-directory }}-${{ inputs.environment }}-${{ github.ref }}
       cancel-in-progress: true
+    outputs:
+      preview-url: ${{ steps.preview_core.outputs.preview-url }}
     steps:
       - name: Upload Cloudflare Worker PR preview (${{ inputs.environment }})
+        id: preview_core
         uses: padgett-andrew/workflows/.github/actions/cf-preview-core@v2
         with:
           working-directory: ${{ inputs.working-directory }}

@@ -50,6 +50,11 @@ inputs:
     description: GitHub token with pull-requests:write permission
     required: true
 
+outputs:
+  preview-url:
+    description: Live Cloudflare Worker PR preview URL (empty if skipped or unavailable)
+    value: ${{ steps.upload.outputs.preview_url }}
+
 runs:
   using: composite
   steps:

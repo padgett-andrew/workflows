@@ -253,13 +253,25 @@ describe("shared config presets & package manifest", () => {
     );
     assert.equal(manifest.repos.length, 10);
     assert.equal(manifest.repos.find((r) => r.name === "kantorei")?.usesDesign, true);
-    assert.equal(manifest.repos.find((r) => r.name === "kantorei")?.health, undefined);
+    assert.deepEqual(manifest.repos.find((r) => r.name === "kantorei")?.health, {
+      url: "https://kantorei.net/api/health",
+      expectedJsonField: "status",
+      expectedJsonValues: "ok,healthy",
+    });
     assert.equal(manifest.repos.find((r) => r.name === "padgett-server")?.usesStandards, true);
 
     const endpoints = extractHealthEndpoints(manifest);
     assert.deepEqual(
       endpoints.map((e) => e.name),
-      ["apadgett-com", "personal-finance", "weather", "macros-web", "macros-api"]
+      ["apadgett-com", "personal-finance", "weather", "macros-web", "macros-api", "kantorei"]
+    );
+    assert.equal(
+      endpoints.find((e) => e.name === "personal-finance")?.url,
+      "https://finance.apadgett.com/health?db=1"
+    );
+    assert.equal(
+      endpoints.find((e) => e.name === "kantorei")?.url,
+      "https://kantorei.net/api/health"
     );
     assert.equal(
       endpoints.find((e) => e.name === "macros-web")?.url,
