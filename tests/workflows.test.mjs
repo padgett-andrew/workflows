@@ -161,6 +161,11 @@ describe("GitHub Actions workflows & composite actions invariants", () => {
     assert.ok(deploy.includes("pre-deploy-command"));
     assert.ok(deploy.includes("DEPLOY_SECRETS_JSON"));
     assert.ok(deploy.includes("unset DEPLOY_SECRETS_JSON"));
+    assert.ok(deploy.includes("DOPPLER_TOKEN"));
+    assert.ok(deploy.includes("unset DOPPLER_TOKEN"));
+    assert.ok(deploy.includes("doppler-exclude-keys:"));
+    assert.ok(deploy.includes("AbortSignal.timeout(15000)"));
+    assert.ok(deploy.includes("refusing to deploy to avoid clearing live Worker secrets"));
     assert.ok(deploy.includes("trap cleanup EXIT"));
     assert.ok(deploy.includes("sync-secrets:"));
     assert.ok(deploy.includes("wrangler-config:"));
@@ -254,6 +259,7 @@ describe("GitHub Actions workflows & composite actions invariants", () => {
           "build-env-json",
           "cloudflare-account-id",
           "deploy-command",
+          "doppler-exclude-keys",
           "environment",
           "environment-url",
           "install-command",
@@ -274,6 +280,7 @@ describe("GitHub Actions workflows & composite actions invariants", () => {
           "CLOUDFLARE_ACCOUNT_ID",
           "CLOUDFLARE_API_TOKEN",
           "DEPLOY_SECRETS_JSON",
+          "DOPPLER_TOKEN",
           "PRE_DEPLOY_SECRETS_JSON",
         ],
       },

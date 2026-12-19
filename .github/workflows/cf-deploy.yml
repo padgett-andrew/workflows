@@ -54,10 +54,15 @@ on:
         required: false
         default: ""
       sync-secrets:
-        description: Whether to sync DEPLOY_SECRETS_JSON atomically via wrangler deploy --secrets-file
+        description: Whether to sync DEPLOY_SECRETS_JSON / DOPPLER_TOKEN secrets atomically via wrangler deploy --secrets-file
         type: boolean
         required: false
         default: true
+      doppler-exclude-keys:
+        description: Optional comma-separated list of secret keys to omit when syncing secrets from Doppler to Wrangler
+        type: string
+        required: false
+        default: ""
       build-env-json:
         description: Optional JSON object of non-secret build-time environment variables
         type: string
@@ -113,6 +118,9 @@ on:
         required: false
       DEPLOY_SECRETS_JSON:
         description: Optional JSON object of runtime Worker secrets deployed atomically via wrangler deploy --secrets-file
+        required: false
+      DOPPLER_TOKEN:
+        description: Optional Doppler read-only Service Token (dp.st.*) to fetch runtime Worker secrets at deploy time
         required: false
 
 permissions:
@@ -282,10 +290,12 @@ jobs:
           WRANGLER_ENV: ${{ inputs.wrangler-env }}
           WRANGLER_CONFIG: ${{ inputs.wrangler-config }}
           SYNC_SECRETS: ${{ inputs.sync-secrets }}
+          DOPPLER_EXCLUDE_KEYS: ${{ inputs.doppler-exclude-keys }}
           CLOUDFLARE_ENV: ${{ inputs.wrangler-env }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || inputs.cloudflare-account-id }}
           DEPLOY_SECRETS_JSON: ${{ secrets.DEPLOY_SECRETS_JSON }}
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
         run: |
           set -euo pipefail
           SECRETS_FILE=""
@@ -304,37 +314,157 @@ jobs:
             EXTRA_ARGS+=" --env $(printf '%q' "$WRANGLER_ENV")"
           fi
 
-          if [ "$SYNC_SECRETS" = "true" ] && [ -n "$DEPLOY_SECRETS_JSON" ]; then
+          if [ "$SYNC_SECRETS" = "true" ] && { [ -n "$DEPLOY_SECRETS_JSON" ] || [ -n "$DOPPLER_TOKEN" ]; }; then
             SECRETS_FILE="$(mktemp "${RUNNER_TEMP:-/tmp}/wrangler-secrets.XXXXXX.json")"
             chmod 600 "$SECRETS_FILE"
             SECRETS_FILE="$SECRETS_FILE" node <<'EOF'
               const fs = require("node:fs");
               const validKey = /^[A-Za-z_][A-Za-z0-9_]*$/;
-              const raw = JSON.parse(process.env.DEPLOY_SECRETS_JSON || "{}");
-              const skip = new Set([
-                "GITHUB_TOKEN",
-                "CLOUDFLARE_API_TOKEN",
-                "CLOUDFLARE_ACCOUNT_ID",
-                "BUILD_SECRETS_JSON",
-                "PRE_DEPLOY_SECRETS_JSON",
-                "DEPLOY_SECRETS_JSON",
-              ]);
-              const filtered = {};
-              for (const [k, v] of Object.entries(raw)) {
-                const upper = k.toUpperCase();
-                if (v === undefined || v === null || v === "" || skip.has(upper) || upper.startsWith("DOPPLER_")) continue;
-                if (!validKey.test(k)) {
-                  throw new Error(`Refusing invalid Worker secret key: ${k}`);
+
+              function stripJsonc(input) {
+                let out = "";
+                let inStr = false;
+                let esc = false;
+                for (let i = 0; i < input.length; i++) {
+                  const ch = input[i];
+                  const next = input[i + 1];
+                  if (inStr) {
+                    out += ch;
+                    if (esc) esc = false;
+                    else if (ch === "\\") esc = true;
+                    else if (ch === '"') inStr = false;
+                    continue;
+                  }
+                  if (ch === '"') {
+                    inStr = true;
+                    out += ch;
+                    continue;
+                  }
+                  if (ch === "/" && next === "/") {
+                    while (i < input.length && input[i] !== "\n") i++;
+                    out += "\n";
+                    continue;
+                  }
+                  if (ch === "/" && next === "*") {
+                    i += 2;
+                    while (i < input.length && !(input[i] === "*" && input[i + 1] === "/")) i++;
+                    i++;
+                    continue;
+                  }
+                  out += ch;
                 }
-                const str = String(v);
-                for (const line of str.split(/\r?\n/)) {
-                  if (line.length >= 4) console.log(`::add-mask::${line}`);
+                return out.replace(/,\s*([}\]])/g, "$1");
+              }
+
+              function readWranglerVarKeys() {
+                const keys = new Set();
+                const candidates = process.env.WRANGLER_CONFIG
+                  ? [process.env.WRANGLER_CONFIG]
+                  : ["wrangler.jsonc", "wrangler.json"];
+                for (const file of candidates) {
+                  if (!file || !/\.jsonc?$/i.test(file) || !fs.existsSync(file)) continue;
+                  try {
+                    const parsed = JSON.parse(stripJsonc(fs.readFileSync(file, "utf8")));
+                    const envName = process.env.WRANGLER_ENV;
+                    const envVars = envName && parsed?.env?.[envName]?.vars ? parsed.env[envName].vars : null;
+                    for (const bag of [parsed?.vars, envVars]) {
+                      if (bag && typeof bag === "object") {
+                        for (const key of Object.keys(bag)) keys.add(key.toUpperCase());
+                      }
+                    }
+                  } catch {
+                    // Non-fatal: explicit doppler-exclude-keys still applies.
+                  }
+                  break;
                 }
-                filtered[k] = str;
+                return keys;
               }
-              if (Object.keys(filtered).length > 0) {
-                fs.writeFileSync(process.env.SECRETS_FILE, JSON.stringify(filtered), { mode: 0o600 });
+
+              async function main() {
+                const skip = new Set([
+                  "GITHUB_TOKEN",
+                  "CLOUDFLARE_API_TOKEN",
+                  "CLOUDFLARE_ACCOUNT_ID",
+                  "BUILD_SECRETS_JSON",
+                  "PRE_DEPLOY_SECRETS_JSON",
+                  "DEPLOY_SECRETS_JSON",
+                  "DOPPLER_TOKEN",
+                ]);
+                for (const key of (process.env.DOPPLER_EXCLUDE_KEYS || "").split(",")) {
+                  const trimmed = key.trim();
+                  if (trimmed) skip.add(trimmed.toUpperCase());
+                }
+                for (const key of readWranglerVarKeys()) {
+                  skip.add(key);
+                }
+
+                const merged = {};
+                const dopplerToken = (process.env.DOPPLER_TOKEN || "").trim();
+                if (dopplerToken) {
+                  const res = await fetch(
+                    "https://api.doppler.com/v3/configs/config/secrets/download?format=json",
+                    {
+                      headers: {
+                        Authorization: `Bearer ${dopplerToken}`,
+                        Accept: "application/json",
+                      },
+                      signal: AbortSignal.timeout(15000),
+                    }
+                  );
+                  if (!res.ok) {
+                    throw new Error(`Failed to fetch secrets from Doppler (HTTP ${res.status})`);
+                  }
+                  const dopplerSecrets = await res.json();
+                  if (!dopplerSecrets || typeof dopplerSecrets !== "object" || Array.isArray(dopplerSecrets)) {
+                    throw new Error("Unexpected Doppler secrets payload (expected JSON object)");
+                  }
+                  for (const [k, v] of Object.entries(dopplerSecrets)) {
+                    if (v === undefined || v === null || v === "") continue;
+                    const str = String(v);
+                    for (const line of str.split(/\r?\n/)) {
+                      if (line.length >= 4) console.log(`::add-mask::${line}`);
+                    }
+                    merged[k] = str;
+                  }
+                }
+
+                if (process.env.DEPLOY_SECRETS_JSON) {
+                  const raw = JSON.parse(process.env.DEPLOY_SECRETS_JSON);
+                  for (const [k, v] of Object.entries(raw)) {
+                    if (v === undefined || v === null || v === "") continue;
+                    merged[k] = String(v);
+                  }
+                }
+
+                const filtered = {};
+                for (const [k, v] of Object.entries(merged)) {
+                  const upper = k.toUpperCase();
+                  if (v === undefined || v === null || v === "" || skip.has(upper) || upper.startsWith("DOPPLER_")) continue;
+                  if (!validKey.test(k)) {
+                    throw new Error(`Refusing invalid Worker secret key: ${k}`);
+                  }
+                  const str = String(v);
+                  for (const line of str.split(/\r?\n/)) {
+                    if (line.length >= 4) console.log(`::add-mask::${line}`);
+                  }
+                  filtered[k] = str;
+                }
+
+                if (dopplerToken && Object.keys(filtered).length === 0) {
+                  throw new Error(
+                    "DOPPLER_TOKEN is set, but zero eligible runtime Worker secrets were returned after filtering; refusing to deploy to avoid clearing live Worker secrets."
+                  );
+                }
+
+                if (Object.keys(filtered).length > 0) {
+                  fs.writeFileSync(process.env.SECRETS_FILE, JSON.stringify(filtered), { mode: 0o600 });
+                }
               }
+
+              main().catch((err) => {
+                console.error(err instanceof Error ? err.message : String(err));
+                process.exit(1);
+              });
           EOF
             if [ -s "$SECRETS_FILE" ]; then
               EXTRA_ARGS+=" --secrets-file $(printf '%q' "$SECRETS_FILE")"
@@ -345,6 +475,7 @@ jobs:
           fi
 
           unset DEPLOY_SECRETS_JSON
+          unset DOPPLER_TOKEN
           FINAL_CMD="$CMD"
           if [ -n "$EXTRA_ARGS" ]; then
             if [[ "$CMD" =~ ^npm[[:space:]]+run[[:space:]] ]] && [[ "$CMD" != *" -- "* ]]; then
