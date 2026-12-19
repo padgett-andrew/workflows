@@ -60,11 +60,21 @@ Every failure prints self-remediating output:
 | `.github/actions/check-sizes@v2` | Composite action delegating to `bin/padgett-check.mjs --sizes`. |
 | `.github/actions/gitleaks-scan@v2` | SHA256-verified `gitleaks` working-tree scan using repo config or `configs/gitleaks.toml`. |
 
-## Templates
-- `templates/AGENTS.md` (`<= 55L` skeleton)
+## Templates & Shared Agent Skills
+- `templates/AGENTS.md` (`<= 55L` skeleton, including the always-on **End-User Value Test** copy-restraint invariant)
 - `templates/ARCHITECTURE.md` (`<= 70L` skeleton)
 - `templates/adr-template.md`
 - `templates/pre-commit` (`<1s` staged forbidden-file + `gitleaks` hook)
+
+Web apps consuming `@apadgett/design` can expose its bundled skills (including `copy-restraint`) via `.agents/skills.json`:
+
+```json
+{
+  "entries": [
+    { "path": "node_modules/@apadgett/design/skills" }
+  ]
+}
+```
 
 ## Tagging Releases
 

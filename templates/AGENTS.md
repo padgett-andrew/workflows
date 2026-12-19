@@ -14,7 +14,11 @@
 - Enforce expand-and-contract database migrations (`-- safe-migration: <reason>` required for intentional drops).
 - Maintain strict runtime parity between `.node-version`, `Dockerfile`, and `wrangler.jsonc`.
 
-## 3. Single Canonical Verification Entrypoint
+## 3. UI & Copy Guardrails
+- **End-User Value Test (Always On):** Apply to every visible word in top-to-bottom reading order (titles, eyebrows, cards, chart legends/captions, dynamic toggle/slider labels) — cut useless version numbers, internal CLI/file/function names, inventory counts, unbuilt teasers, repeated metrics, and backwards dynamic labels. Update brittle copy tests rather than preserving bad copy, and load the `copy-restraint` skill whenever adding or editing user-facing copy.
+- Web apps consuming `@apadgett/design` can expose its bundled skills via `.agents/skills.json` (`{ "entries": [{ "path": "node_modules/@apadgett/design/skills" }] }`).
+
+## 4. Single Canonical Verification Entrypoint
 Run and pass before committing or opening a PR (identical to CI):
 
 ```bash
@@ -27,7 +31,7 @@ Fast inner-loop check while iterating:
 npm run verify:fast
 ```
 
-## 4. On-Demand References
+## 5. On-Demand References
 - Architecture & invariants: `ARCHITECTURE.md`
 - Decision records: `docs/adr/`
-- Task workflows: `.agents/skills/`
+- Task workflows & shared skills: `.agents/skills/` and `.agents/skills.json`
