@@ -429,4 +429,70 @@ describe("padgett-check: hygiene, wrangler scoping, .npmrc, themeInitSync, and -
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("handles - run: | sibling env, step-level timeout-minutes, and single-line nested JSONC preview_urls accurately", () => {
+    const dir = makeTempRepo();
+    try {
+      writeFile(
+        dir,
+        ".github/workflows/edge.yml",
+        [
+          "name: Edge",
+          "on: workflow_call",
+          "permissions:",
+          "  contents: read",
+          "jobs:",
+          "  safe_run:",
+          "    runs-on: ubuntu-latest",
+          "    timeout-minutes: 10",
+          "    steps:",
+          "      - run: |",
+          '          echo "$VAL"',
+          "        env:",
+          "          VAL: ${{ inputs.foo }}",
+          "  step_timeout_only:",
+          "    runs-on: ubuntu-latest",
+          "    steps:",
+          "      - name: Slow step",
+          "        timeout-minutes: 5",
+          "        run: echo ok",
+        ].join("\n")
+      );
+      writeFile(
+        dir,
+        "wrangler-nested.jsonc",
+        '{"compatibility_date": "2026-11-01", "env": { "staging": { "preview_urls": true } }}\n'
+      );
+      writeFile(
+        dir,
+        "wrangler-top.jsonc",
+        '{"compatibility_date": "2026-11-01", "preview_urls": true}\n'
+      );
+      writeFile(
+        dir,
+        "standards.json",
+        JSON.stringify({
+          hygiene: {
+            wranglerFiles: ["wrangler-nested.jsonc", "wrangler-top.jsonc"],
+            minCompatibilityDate: "2026-11-01",
+            requirePreviewUrls: true,
+          },
+        })
+      );
+
+      const wfReport = runChecks({ cwd: dir, checks: ["workflows"] });
+      assert.deepEqual(
+        wfReport.issues.map((i) => `${i.ruleId}@${i.line}`),
+        ["WORKFLOW_MISSING_TIMEOUT@14"]
+      );
+
+      const hygReport = runChecks({ cwd: dir, checks: ["hygiene"] });
+      assert.deepEqual(
+        hygReport.issues.map((i) => `${i.ruleId}@${i.file}`),
+        ["HYGIENE_WRANGLER_PREVIEW_URLS@wrangler-nested.jsonc"]
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

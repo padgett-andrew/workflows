@@ -142,7 +142,7 @@ function checkRunExpressions(rel, lines, issues) {
     }
 
     if (/^\s*#/.test(line)) continue;
-    const runMatch = /^(\s*)(?:-\s+)?run:\s*(.*)$/.exec(line);
+    const runMatch = /^(\s*(?:-\s+)?)run:\s*(.*)$/.exec(line);
     if (!runMatch) continue;
 
     const rest = runMatch[2].trim();
@@ -167,6 +167,13 @@ function sliceJobsSection(lines) {
   return section;
 }
 
+function recordJobProperty(job, indent, trimmed) {
+  job.propIndent ??= indent;
+  if (indent !== job.propIndent) return;
+  if (/^runs-on:/.test(trimmed)) job.hasRunsOn = true;
+  if (/^timeout-minutes:/.test(trimmed)) job.hasTimeout = true;
+}
+
 function extractWorkflowJobs(lines) {
   const section = sliceJobsSection(lines);
   if (section.length === 0) return [];
@@ -179,12 +186,17 @@ function extractWorkflowJobs(lines) {
     if (indent === jobIndent) {
       const jobMatch = /^([A-Za-z0-9_-]+):\s*(?:#.*)?$/.exec(trimmed);
       current = jobMatch
-        ? { name: jobMatch[1], line: lineNum, hasRunsOn: false, hasTimeout: false }
+        ? {
+            name: jobMatch[1],
+            line: lineNum,
+            propIndent: null,
+            hasRunsOn: false,
+            hasTimeout: false,
+          }
         : null;
       if (current) jobs.push(current);
     } else if (current) {
-      if (/^runs-on:/.test(trimmed)) current.hasRunsOn = true;
-      if (/^timeout-minutes:/.test(trimmed)) current.hasTimeout = true;
+      recordJobProperty(current, indent, trimmed);
     }
   }
 

@@ -50,35 +50,43 @@ function hasTopLevelTomlPreviewUrls(lines) {
   return false;
 }
 
-function stepJsoncChar(ch, state) {
-  if (state.inString) {
-    if (state.escaped) state.escaped = false;
-    else if (ch === "\\") state.escaped = true;
-    else if (ch === '"') state.inString = false;
-    return;
+function readJsonStringEnd(text, start) {
+  let i = start + 1;
+  while (i < text.length) {
+    if (text[i] === "\\") {
+      i += 2;
+      continue;
+    }
+    if (text[i] === '"') return i;
+    i += 1;
   }
-  if (ch === '"') state.inString = true;
-  else if (ch === "{") state.depth += 1;
-  else if (ch === "}") state.depth = Math.max(0, state.depth - 1);
-}
-
-function scanJsoncLine(line, state) {
-  let lineDepth = state.depth;
-  for (const ch of line) {
-    stepJsoncChar(ch, state);
-    if (lineDepth === 0 && state.depth > 0) lineDepth = state.depth;
-  }
-  return lineDepth;
+  return text.length - 1;
 }
 
 function hasTopLevelJsoncPreviewUrls(stripped) {
-  const state = { depth: 0, inString: false, escaped: false };
-  for (const line of stripped.split(/\r?\n/)) {
-    const lineDepth = scanJsoncLine(line, state);
-    if (lineDepth === 1 && /"preview_urls"\s*:\s*true\b/.test(line)) {
-      return true;
+  let depth = 0;
+  let i = 0;
+
+  while (i < stripped.length) {
+    const ch = stripped[i];
+    if (ch === '"') {
+      const end = readJsonStringEnd(stripped, i);
+      const token = stripped.slice(i + 1, end);
+      if (
+        depth === 1 &&
+        token === "preview_urls" &&
+        /^\s*:\s*true\b/.test(stripped.slice(end + 1))
+      ) {
+        return true;
+      }
+      i = end + 1;
+      continue;
     }
+    if (ch === "{") depth += 1;
+    else if (ch === "}") depth = Math.max(0, depth - 1);
+    i += 1;
   }
+
   return false;
 }
 

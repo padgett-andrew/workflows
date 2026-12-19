@@ -190,6 +190,12 @@ describe("GitHub Actions workflows & composite actions invariants", () => {
     assert.ok(opsVerify.includes("padgett-andrew/workflows/.github/actions/actionlint-scan@v2"));
     assert.equal(opsVerify.includes("(ba|da|k|z)?sh"), false);
 
+    const actionlintScan = fs.readFileSync(
+      path.join(ACTIONS_DIR, "actionlint-scan/action.yml"),
+      "utf8"
+    );
+    assert.ok(actionlintScan.includes('"$ACTIONLINT_BIN" "${FILES[@]}"'));
+
     const portfolioHealth = fs.readFileSync(
       path.join(WORKFLOWS_DIR, "portfolio-health.yml"),
       "utf8"

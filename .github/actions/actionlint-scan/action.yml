@@ -50,4 +50,16 @@ runs:
           rm -f "$ARCHIVE"
         fi
 
-        "$ACTIONLINT_BIN"
+        if [ "$WORKFLOWS_DIR" = ".github/workflows" ]; then
+          "$ACTIONLINT_BIN"
+        else
+          FILES=()
+          while IFS= read -r -d '' file; do
+            FILES+=("$file")
+          done < <(find "$WORKFLOWS_DIR" -maxdepth 1 -type f \( -name '*.yml' -o -name '*.yaml' \) -print0 | sort -z)
+          if [ "${#FILES[@]}" -eq 0 ]; then
+            echo "No workflow YAML files found in ${WORKFLOWS_DIR}; skipping actionlint."
+            exit 0
+          fi
+          "$ACTIONLINT_BIN" "${FILES[@]}"
+        fi
