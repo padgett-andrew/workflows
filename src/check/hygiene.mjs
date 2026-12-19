@@ -3,12 +3,16 @@ import fs from "node:fs";
 import path from "node:path";
 import { createIssue } from "./format.mjs";
 import { compileGlobs, matchesAnyGlob, toPosix } from "./glob.mjs";
+import { checkWranglerConfigs } from "./wrangler.mjs";
 
-const SAFE_ENV_TEMPLATE = /(^|\/)\.(env|dev\.vars)\.(example|template|sample)$/;
+const SAFE_ENV_TEMPLATE =
+  /(^|\/)(?:\.(?:env|dev\.vars)\.(?:example|template|sample)|[^/]+\.env\.(?:example|template|sample))$/i;
+
 const FORBIDDEN_PATTERNS = [
-  { label: "env/secrets file", regex: /(^|\/)\.env($|\.)/ },
-  { label: "wrangler local secrets file", regex: /(^|\/)\.dev\.vars($|\.)/ },
-  { label: "private key or certificate", regex: /\.(pem|key|p12)$/i },
+  { label: "env/secrets file", regex: /(^|\/)\.env($|\.)|\.env$/i },
+  { label: "wrangler local secrets file", regex: /(^|\/)\.dev\.vars($|\.)/i },
+  { label: "private key or certificate", regex: /\.(pem|key|p12|pfx)$/i },
+  { label: "SSH private key", regex: /(^|\/)id_(rsa|ed25519|ecdsa|dsa)$/i },
   { label: "local database file", regex: /\.(sqlite|sqlite3|db|db-wal|db-shm)$/i },
   { label: "service account credential", regex: /(^|\/)service-account[^/]*\.json$/i },
 ];
@@ -18,16 +22,36 @@ function listTrackedFiles(cwd) {
     const output = execFileSync("git", ["ls-files", "-z"], {
       cwd,
       encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
+      stdio: ["ignore", "pipe", "pipe"],
     });
-    return output.split("\0").filter(Boolean).map(toPosix);
-  } catch {
-    return null;
+    return { files: output.split("\0").filter(Boolean).map(toPosix), error: null };
+  } catch (err) {
+    const stderr = typeof err?.stderr === "string" ? err.stderr : "";
+    const message = err instanceof Error ? err.message : String(err);
+    const combined = `${stderr}\n${message}`;
+    if (/not a git repository/i.test(combined)) {
+      return { files: null, error: null };
+    }
+    return { files: null, error: combined.trim() || "git ls-files failed" };
   }
 }
 
 function checkTrackedForbiddenFiles(cwd, config, issues) {
-  const tracked = listTrackedFiles(cwd);
+  const { files: tracked, error } = listTrackedFiles(cwd);
+  if (error) {
+    issues.push(
+      createIssue({
+        ruleId: "HYGIENE_GIT_ERROR",
+        severity: "error",
+        file: ".git",
+        line: 1,
+        what: `Unable to list git-tracked files (${error.split(/\r?\n/)[0]})`,
+        why: "Forbidden-file hygiene checks cannot verify committed secrets when git fails",
+        fix: "Ensure git is installed and the repository worktree is healthy, then re-run padgett-check.",
+      })
+    );
+    return 0;
+  }
   if (!tracked) return 0;
 
   const allowGlobs = compileGlobs(config.forbiddenFileAllowlist ?? []);
@@ -59,10 +83,32 @@ function parseNodeMajor(raw) {
   return match ? match[1] : null;
 }
 
-function checkNodeDockerParity(cwd, config, issues) {
+function expandDockerArgs(line, args) {
+  return line.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g, (m, a, b) => {
+    const key = a || b;
+    return args.has(key) ? args.get(key) : m;
+  });
+}
+
+function checkNodeDockerParity(cwd, config, issues, explicit) {
   const nodeFile = config.nodeVersionFile ?? ".node-version";
   const nodeAbs = path.join(cwd, nodeFile);
-  if (!fs.existsSync(nodeAbs)) return 0;
+  if (!fs.existsSync(nodeAbs)) {
+    if (explicit.nodeVersionFile) {
+      issues.push(
+        createIssue({
+          ruleId: "HYGIENE_MISSING_FILE",
+          severity: "error",
+          file: nodeFile,
+          line: 1,
+          what: `Configured Node version file "${nodeFile}" does not exist`,
+          why: "A missing .node-version file breaks Node/Docker parity verification",
+          fix: `Create ${nodeFile} with the target Node major version or update hygiene.nodeVersionFile.`,
+        })
+      );
+    }
+    return 0;
+  }
 
   const expectedMajor = parseNodeMajor(fs.readFileSync(nodeAbs, "utf8"));
   if (!expectedMajor) {
@@ -85,15 +131,39 @@ function checkNodeDockerParity(cwd, config, issues) {
 
   for (const rel of dockerfiles) {
     const abs = path.join(cwd, rel);
-    if (!fs.existsSync(abs)) continue;
+    if (!fs.existsSync(abs)) {
+      if (explicit.dockerfiles) {
+        issues.push(
+          createIssue({
+            ruleId: "HYGIENE_MISSING_FILE",
+            severity: "error",
+            file: rel,
+            line: 1,
+            what: `Configured Dockerfile "${rel}" does not exist`,
+            why: "A missing explicitly configured Dockerfile silently skips Node/Docker parity checks",
+            fix: `Create ${rel} or update hygiene.dockerfiles in standards.json.`,
+          })
+        );
+      }
+      continue;
+    }
     checked += 1;
     const lines = fs.readFileSync(abs, "utf8").split(/\r?\n/);
+    const buildArgs = new Map();
 
     lines.forEach((lineText, idx) => {
       const trimmed = lineText.trim();
+      const argMatch = /^ARG\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$/.exec(trimmed);
+      if (argMatch) {
+        buildArgs.set(argMatch[1], argMatch[2].trim().replace(/^["']|["']$/g, ""));
+        return;
+      }
       if (!/^FROM\s+/i.test(trimmed)) return;
+      const expanded = expandDockerArgs(trimmed, buildArgs);
       const nodeMatch =
-        /(?:^|\s)(?:(?:docker\.io\/)?library\/)?node:(\d+)(?:[.\-\w:@]*)?(?=\s|$)/i.exec(trimmed);
+        /(?:^|\s)(?:--platform=\S+\s+)?(?:[a-z0-9._-]+(?::\d+)?\/)*node:v?(\d+)(?:[.\-\w:@]*)?(?=\s|$)/i.exec(
+          expanded
+        );
       if (!nodeMatch) return;
       const dockerMajor = nodeMatch[1];
       if (dockerMajor !== expectedMajor) {
@@ -115,115 +185,120 @@ function checkNodeDockerParity(cwd, config, issues) {
   return checked;
 }
 
-function findLineNumber(lines, regex) {
-  for (let i = 0; i < lines.length; i += 1) {
-    if (regex.test(lines[i])) return i + 1;
-  }
-  return 1;
-}
-
-function stripJsoncCommentsPreserveLines(raw) {
-  return raw.replace(/"(?:\\.|[^"\\])*"|\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g, (match) => {
-    if (match.startsWith('"')) return match;
-    return match.replace(/[^\n]/g, " ");
-  });
-}
-
-function stripTomlCommentsPreserveLines(raw) {
-  return raw.replace(/"(?:\\.|[^"\\])*"|'[^'\r\n]*'|#[^\r\n]*/g, (match) => {
-    if (match.startsWith('"') || match.startsWith("'")) return match;
-    return " ".repeat(match.length);
-  });
-}
-
-function findCompatibilityDate(lines, isToml) {
-  const dateRegex = isToml
-    ? /^\s*compatibility_date\s*=\s*["'](\d{4}-\d{2}-\d{2})["']/
-    : /"compatibility_date"\s*:\s*"(\d{4}-\d{2}-\d{2})"/;
-
-  for (let i = 0; i < lines.length; i += 1) {
-    const match = dateRegex.exec(lines[i]);
-    if (match) return { date: match[1], line: i + 1 };
-  }
-  return null;
-}
-
-function auditSingleWranglerFile(rel, raw, minDate, requirePreview, issues) {
-  const isToml = rel.endsWith(".toml");
-  const stripped = isToml
-    ? stripTomlCommentsPreserveLines(raw)
-    : stripJsoncCommentsPreserveLines(raw);
-  const lines = stripped.split(/\r?\n/);
-  const found = findCompatibilityDate(lines, isToml);
-
-  if (!found) {
-    issues.push(
-      createIssue({
-        ruleId: "HYGIENE_WRANGLER_COMPAT_DATE",
-        severity: "error",
-        file: rel,
-        line: 1,
-        what: "Missing compatibility_date in Wrangler configuration",
-        why: "Cloudflare Workers require an explicit compatibility_date to pin runtime behavior",
-        fix: `Set compatibility_date to >= "${minDate}" in ${rel}.`,
-      })
-    );
-  } else if (found.date < minDate) {
-    issues.push(
-      createIssue({
-        ruleId: "HYGIENE_WRANGLER_COMPAT_DATE",
-        severity: "error",
-        file: rel,
-        line: found.line,
-        what: `compatibility_date "${found.date}" is older than floor "${minDate}"`,
-        why: "Stale Workers compatibility dates miss security and Web API fixes",
-        fix: `Bump compatibility_date in ${rel}:${found.line} to at least "${minDate}".`,
-      })
-    );
-  }
-
-  if (!requirePreview) return;
-  const previewRegex = isToml ? /^\s*preview_urls\s*=\s*true\b/ : /"preview_urls"\s*:\s*true\b/;
-  if (!lines.some((l) => previewRegex.test(l))) {
-    issues.push(
-      createIssue({
-        ruleId: "HYGIENE_WRANGLER_PREVIEW_URLS",
-        severity: "error",
-        file: rel,
-        line: findLineNumber(lines, /preview_urls/),
-        what: "Wrangler config must enable preview_urls: true for PR previews",
-        why: "cf-preview.yml uploads preview aliases that fail to route when preview_urls is disabled",
-        fix: `Add ${isToml ? "preview_urls = true" : '"preview_urls": true'} to ${rel}.`,
-      })
-    );
-  }
-}
-
-function checkWranglerConfigs(cwd, config, issues) {
-  const wranglerFiles = config.wranglerFiles ?? ["wrangler.jsonc", "wrangler.toml"];
-  const minDate = config.minCompatibilityDate ?? "2026-01-01";
-  const requirePreview = Boolean(config.requirePreviewUrls);
+function checkNpmrcAllowGit(cwd, config, issues) {
+  if (config.requireNpmrcAllowGit === false) return 0;
+  const dirs = config.packageDirs?.length > 0 ? config.packageDirs : ["."];
   let checked = 0;
 
-  for (const rel of wranglerFiles) {
-    const abs = path.join(cwd, rel);
-    if (!fs.existsSync(abs)) continue;
+  for (const dir of dirs) {
+    const pkgRel = dir === "." ? "package.json" : toPosix(path.join(dir, "package.json"));
+    const pkgAbs = path.join(cwd, pkgRel);
+    if (!fs.existsSync(pkgAbs)) continue;
+
+    let pkg;
+    try {
+      pkg = JSON.parse(fs.readFileSync(pkgAbs, "utf8"));
+    } catch {
+      continue;
+    }
+
+    const depMaps = [pkg.dependencies, pkg.devDependencies, pkg.optionalDependencies];
+    const hasGitDep = depMaps.some(
+      (deps) =>
+        deps &&
+        typeof deps === "object" &&
+        Object.values(deps).some((v) => typeof v === "string" && /^(?:github:|git\+)/.test(v))
+    );
+    if (!hasGitDep) continue;
+
     checked += 1;
-    auditSingleWranglerFile(rel, fs.readFileSync(abs, "utf8"), minDate, requirePreview, issues);
+    const candidates = [
+      path.join(cwd, dir === "." ? ".npmrc" : path.join(dir, ".npmrc")),
+      path.join(cwd, ".npmrc"),
+    ];
+    const hasSetting = candidates.some(
+      (p) => fs.existsSync(p) && /^\s*allow-git\s*=\s*root\b/m.test(fs.readFileSync(p, "utf8"))
+    );
+    if (!hasSetting) {
+      const npmrcRel = dir === "." ? ".npmrc" : toPosix(path.join(dir, ".npmrc"));
+      issues.push(
+        createIssue({
+          ruleId: "HYGIENE_NPMRC_ALLOW_GIT",
+          severity: "error",
+          file: npmrcRel,
+          line: 1,
+          what: `${pkgRel} declares github:/git+ dependencies without 'allow-git=root' in ${npmrcRel}`,
+          why: "npm 12+ on Node 24 blocks GitHub-tagged installs unless allow-git=root is configured",
+          fix: `Add 'allow-git=root' to ${npmrcRel}.`,
+        })
+      );
+    }
   }
 
   return checked;
 }
 
-export function checkHygiene(cwd, config) {
+function checkThemeInitSync(cwd, config, issues) {
+  const syncCfg = config.themeInitSync;
+  if (!syncCfg) return 0;
+
+  const targetRel = typeof syncCfg === "string" ? syncCfg : syncCfg.target;
+  const sourceRel =
+    typeof syncCfg === "string"
+      ? "node_modules/@apadgett/design/src/theme-init.js"
+      : (syncCfg.source ?? "node_modules/@apadgett/design/src/theme-init.js");
+
+  const targetAbs = path.join(cwd, targetRel);
+  const sourceAbs = path.join(cwd, sourceRel);
+
+  if (!fs.existsSync(targetAbs)) {
+    issues.push(
+      createIssue({
+        ruleId: "HYGIENE_THEME_INIT_SYNC",
+        severity: "error",
+        file: targetRel,
+        line: 1,
+        what: `Configured theme-init script "${targetRel}" does not exist`,
+        why: "Strict-CSP sites must serve a local theme-init.js byte-synced with @apadgett/design",
+        fix: `Copy ${sourceRel} to ${targetRel}.`,
+      })
+    );
+    return 1;
+  }
+
+  if (!fs.existsSync(sourceAbs)) return 0;
+
+  const targetBuf = fs.readFileSync(targetAbs);
+  const sourceBuf = fs.readFileSync(sourceAbs);
+  if (Buffer.compare(targetBuf, sourceBuf) !== 0) {
+    issues.push(
+      createIssue({
+        ruleId: "HYGIENE_THEME_INIT_SYNC",
+        severity: "error",
+        file: targetRel,
+        line: 1,
+        what: `${targetRel} has drifted from ${sourceRel}`,
+        why: "Out-of-sync theme-init.js copies miss FOUC, dark-mode, and iOS PWA fixes from @apadgett/design",
+        fix: `Run 'cp ${sourceRel} ${targetRel}' to restore exact byte parity.`,
+      })
+    );
+  }
+  return 1;
+}
+
+export function checkHygiene(cwd, config, { explicit = {} } = {}) {
   const issues = [];
   const trackedCount = checkTrackedForbiddenFiles(cwd, config, issues);
-  const nodeCount = checkNodeDockerParity(cwd, config, issues);
-  const wranglerCount = checkWranglerConfigs(cwd, config, issues);
+  const nodeCount = checkNodeDockerParity(cwd, config, issues, explicit);
+  const wranglerCount = checkWranglerConfigs(cwd, config, issues, {
+    explicitWranglerFiles: Boolean(explicit.wranglerFiles),
+  });
+  const npmrcCount = checkNpmrcAllowGit(cwd, config, issues);
+  const themeCount = checkThemeInitSync(cwd, config, issues);
 
   return {
     name: "hygiene",
-    checkedCount: trackedCount + nodeCount + wranglerCount,
+    checkedCount: trackedCount + nodeCount + wranglerCount + npmrcCount + themeCount,
     issues,
   };
 }

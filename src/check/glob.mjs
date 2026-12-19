@@ -2,15 +2,24 @@ import fs from "node:fs";
 import path from "node:path";
 
 export function toPosix(filePath) {
-  return filePath.split(path.sep).join("/");
+  return String(filePath).replaceAll("\\", "/");
 }
 
-/**
- * Converts a POSIX glob (`**`, `*`, `?`) into a RegExp without external deps.
- */
-export function globToRegExp(pattern) {
-  const normalized = toPosix(pattern).replace(/^\.\//, "");
-  let regex = "^";
+function expandBraces(pattern) {
+  const match = /\{([^{}]+)\}/.exec(pattern);
+  if (!match) return [pattern];
+  const prefix = pattern.slice(0, match.index);
+  const suffix = pattern.slice(match.index + match[0].length);
+  const parts = match[1].split(",");
+  const expanded = [];
+  for (const part of parts) {
+    expanded.push(...expandBraces(`${prefix}${part}${suffix}`));
+  }
+  return expanded;
+}
+
+function singleGlobToSource(normalized) {
+  let regex = "";
   let i = 0;
 
   while (i < normalized.length) {
@@ -40,8 +49,20 @@ export function globToRegExp(pattern) {
     }
   }
 
-  regex += "$";
-  return new RegExp(regex);
+  return regex;
+}
+
+/**
+ * Converts a POSIX glob (`**`, `*`, `?`, `{a,b}`) into a RegExp without external deps.
+ */
+export function globToRegExp(pattern) {
+  const normalized = toPosix(pattern).replace(/^\.\//, "");
+  const variants = expandBraces(normalized);
+  if (variants.length === 1) {
+    return new RegExp(`^${singleGlobToSource(variants[0])}$`);
+  }
+  const combined = variants.map((v) => `(?:${singleGlobToSource(v)})`).join("|");
+  return new RegExp(`^(?:${combined})$`);
 }
 
 export function compileGlobs(patterns = []) {

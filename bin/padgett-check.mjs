@@ -10,16 +10,17 @@ import {
 const USAGE = `padgett-check — Zero-dependency repository fitness CLI (@apadgett/standards)
 
 Usage:
-  padgett-check [--all] [--sizes] [--hygiene] [--docs] [--migrations] [--cwd <dir>] [--json]
+  padgett-check [--all] [--sizes] [--hygiene] [--docs] [--migrations] [--workflows] [--cwd <dir>] [--strict] [--json]
 
 Check flags:
-  --all                 Run all four checks (default when no check flag is given)
+  --all                 Run all five checks (default when no check flag is given)
   --sizes               400-line warn / 500-line ceiling file-size budget check
-  --hygiene             Tracked secret files, Node/Docker parity, and Wrangler checks
-  --docs                Verify backticked repo paths, npm scripts, and Make targets in docs
+  --hygiene             Tracked secret files, Node/Docker parity, Wrangler, .npmrc, theme-init checks
+  --docs                Verify backticked repo paths, relative links, npm scripts, and Make targets
   --migrations          Expand-and-contract SQL migration guard (Drizzle + Goose)
+  --workflows           GitHub Actions SHA pinning, permissions, timeouts, injection, and bot checks
 
-Size override flags (optional; override standards.json):
+Size override flags (optional; override standards.json; support --flag=value):
   --roots <csv>             Comma-separated directories to scan
   --extensions <csv>        Comma-separated file extensions
   --exclude-prefixes <csv>  Comma-separated path prefixes to exclude
@@ -29,75 +30,120 @@ Size override flags (optional; override standards.json):
 
 General flags:
   --cwd <dir>           Repository root to check (default: current working directory)
+  --strict              Fail with non-zero exit code on warnings as well as errors
   --json                Emit machine-readable JSON output
   -h, --help            Show this help text
 `;
 
-function splitCsv(value) {
-  return value
+function splitCsv(value, flag, { allowEmpty = false } = {}) {
+  const items = value
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
+  if (!allowEmpty && items.length === 0) {
+    throw new Error(`Empty value for ${flag}`);
+  }
+  return items;
 }
 
-const CHECK_FLAGS = {
-  "--all": ALL_CHECKS,
-  "--sizes": ["sizes"],
-  "--hygiene": ["hygiene"],
-  "--docs": ["docs"],
-  "--migrations": ["migrations"],
-};
+const CHECK_FLAGS = new Map([
+  ["--all", ALL_CHECKS],
+  ["--sizes", ["sizes"]],
+  ["--hygiene", ["hygiene"]],
+  ["--docs", ["docs"]],
+  ["--migrations", ["migrations"]],
+  ["--workflows", ["workflows"]],
+]);
 
-const SIZE_VALUE_FLAGS = {
-  "--roots": ["roots", splitCsv],
-  "--extensions": ["extensions", splitCsv],
-  "--exclude-prefixes": ["excludePrefixes", splitCsv],
-  "--exclude-suffixes": ["excludeSuffixes", splitCsv],
-  "--target-limit": ["targetLimit", (v) => parsePositiveInt(v, "--target-limit")],
-  "--hard-limit": ["hardLimit", (v) => parsePositiveInt(v, "--hard-limit")],
-};
+const SIZE_VALUE_FLAGS = new Map([
+  ["--roots", ["roots", (v) => splitCsv(v, "--roots")]],
+  ["--extensions", ["extensions", (v) => splitCsv(v, "--extensions")]],
+  ["--exclude-prefixes", ["excludePrefixes", (v) => splitCsv(v, "--exclude-prefixes")]],
+  ["--exclude-suffixes", ["excludeSuffixes", (v) => splitCsv(v, "--exclude-suffixes")]],
+  ["--target-limit", ["targetLimit", (v) => parsePositiveInt(v, "--target-limit")]],
+  ["--hard-limit", ["hardLimit", (v) => parsePositiveInt(v, "--hard-limit")]],
+]);
 
-function takeFlagValue(argv, index, flag) {
+function takeFlagValue(argv, index, flag, inlineValue) {
+  if (inlineValue !== undefined) {
+    if (inlineValue.length === 0) {
+      throw new Error(`Missing value for ${flag}`);
+    }
+    return { value: inlineValue, consumedNext: false };
+  }
   const val = argv[index + 1];
-  if (val === undefined || val.startsWith("--")) {
+  if (val === undefined || val === "" || val.startsWith("-")) {
     throw new Error(`Missing value for ${flag}`);
   }
-  return val;
+  return { value: val, consumedNext: true };
+}
+
+function splitArg(arg) {
+  if (!arg.startsWith("--")) return { flag: arg, inlineValue: undefined };
+  const eqIdx = arg.indexOf("=");
+  if (eqIdx === -1) return { flag: arg, inlineValue: undefined };
+  return { flag: arg.slice(0, eqIdx), inlineValue: arg.slice(eqIdx + 1) };
+}
+
+function assertNoInlineValue(flag, inlineValue) {
+  if (inlineValue !== undefined) {
+    throw new Error(`Flag ${flag} does not accept a value`);
+  }
+}
+
+function handleArg(argv, index, state) {
+  const rawArg = argv[index];
+  const { flag, inlineValue } = splitArg(rawArg);
+
+  if (flag === "-h" || flag === "--help") {
+    state.help = true;
+    return 0;
+  }
+  if (flag === "--json" || flag === "--strict") {
+    assertNoInlineValue(flag, inlineValue);
+    state[flag.slice(2)] = true;
+    return 0;
+  }
+  if (flag === "--cwd") {
+    const taken = takeFlagValue(argv, index, flag, inlineValue);
+    state.cwd = taken.value;
+    return taken.consumedNext ? 1 : 0;
+  }
+  if (CHECK_FLAGS.has(flag)) {
+    assertNoInlineValue(flag, inlineValue);
+    state.checks.push(...CHECK_FLAGS.get(flag));
+    return 0;
+  }
+  if (SIZE_VALUE_FLAGS.has(flag)) {
+    const [key, transform] = SIZE_VALUE_FLAGS.get(flag);
+    const taken = takeFlagValue(argv, index, flag, inlineValue);
+    state.sizeOverrides[key] = transform(taken.value);
+    return taken.consumedNext ? 1 : 0;
+  }
+  throw new Error(`Unknown flag "${rawArg}". Run padgett-check --help for usage.`);
 }
 
 function parseArgs(argv) {
-  const checks = [];
-  const sizeOverrides = {};
-  let cwd = process.cwd();
-  let json = false;
-  let help = false;
+  const state = {
+    help: false,
+    cwd: process.cwd(),
+    json: false,
+    strict: false,
+    checks: [],
+    sizeOverrides: {},
+  };
 
   for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i];
-    if (arg === "-h" || arg === "--help") {
-      help = true;
-    } else if (arg === "--json") {
-      json = true;
-    } else if (arg === "--cwd") {
-      cwd = takeFlagValue(argv, i, arg);
-      i += 1;
-    } else if (CHECK_FLAGS[arg]) {
-      checks.push(...CHECK_FLAGS[arg]);
-    } else if (SIZE_VALUE_FLAGS[arg]) {
-      const [key, transform] = SIZE_VALUE_FLAGS[arg];
-      sizeOverrides[key] = transform(takeFlagValue(argv, i, arg));
-      i += 1;
-    } else {
-      throw new Error(`Unknown flag "${arg}". Run padgett-check --help for usage.`);
-    }
+    i += handleArg(argv, i, state);
   }
 
   return {
-    help,
-    cwd,
-    json,
-    checks: [...new Set(checks)],
-    overrides: Object.keys(sizeOverrides).length > 0 ? { sizes: sizeOverrides } : {},
+    help: state.help,
+    cwd: state.cwd,
+    json: state.json,
+    strict: state.strict,
+    checks: [...new Set(state.checks)],
+    overrides: Object.keys(state.sizeOverrides).length > 0 ? { sizes: state.sizeOverrides } : {},
   };
 }
 
@@ -112,6 +158,7 @@ function main() {
     cwd: opts.cwd,
     checks: opts.checks,
     overrides: opts.overrides,
+    strict: opts.strict,
   });
 
   if (opts.json) {
@@ -140,6 +187,19 @@ function main() {
 try {
   main();
 } catch (err) {
-  console.error(`padgett-check error: ${err instanceof Error ? err.message : String(err)}`);
+  const message = err instanceof Error ? err.message : String(err);
+  if (process.argv.slice(2).includes("--json")) {
+    const payload = {
+      ok: false,
+      errorCount: 1,
+      warningCount: 0,
+      error: message,
+      results: [],
+      issues: [],
+    };
+    process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
+  } else {
+    console.error(`padgett-check error: ${message}`);
+  }
   process.exit(1);
 }
