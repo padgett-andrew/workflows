@@ -3,7 +3,7 @@
  * Real-browser Playwright + @axe-core/playwright verifier for live/preview URLs.
  * Runs desktop (1280x800) and mobile (390x844) checks across target paths:
  * - HTTP document sanity (< 400)
- * - Zero uncaught pageerror events and zero fatal console.error logs
+ * - Zero uncaught pageerror events, zero fatal console.error logs, and zero client telemetry error beacons
  * - Zero horizontal overflow on 390px mobile (> 1px tolerance)
  * - Zero serious/critical WCAG 2.1 AA axe-core violations
  */
@@ -11,7 +11,15 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
+import {
+  formatTelemetryErrorBeacon,
+  formatThirdPartyUnloadNotice,
+  inspectTelemetryErrorRequest,
+  isThirdPartyUnloadPermissionsNotice,
+} from "./browser-audit-signals.mjs";
 import { resolveTargetUrls } from "./check-live-headers.mjs";
+
+export { formatTelemetryErrorBeacon, isThirdPartyUnloadPermissionsNotice };
 
 export const VIEWPORTS = Object.freeze([
   Object.freeze({
@@ -34,43 +42,6 @@ export const VIEWPORTS = Object.freeze([
 
 export const WCAG_AA_TAGS = Object.freeze(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]);
 export const BLOCKING_AXE_IMPACTS = new Set(["serious", "critical"]);
-const THIRD_PARTY_UNLOAD_POLICY_RE = /^Permissions policy violation: unload is not allowed/i;
-
-function parseHttpOrigin(rawUrl) {
-  if (typeof rawUrl !== "string" || !rawUrl.trim()) return null;
-  try {
-    const parsed = new URL(rawUrl);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
-    return parsed.origin === "null" ? null : parsed.origin;
-  } catch {
-    return null;
-  }
-}
-
-export function isThirdPartyUnloadPermissionsNotice({
-  text,
-  locationUrl,
-  pageUrl,
-  currentPageUrl,
-}) {
-  if (!THIRD_PARTY_UNLOAD_POLICY_RE.test(String(text ?? "").trim())) {
-    return false;
-  }
-  const sourceOrigin = parseHttpOrigin(locationUrl);
-  const targetOrigin = parseHttpOrigin(pageUrl);
-  if (!sourceOrigin || !targetOrigin || sourceOrigin === targetOrigin) {
-    return false;
-  }
-  const activeOrigin = parseHttpOrigin(currentPageUrl);
-  return !activeOrigin || sourceOrigin !== activeOrigin;
-}
-
-function formatThirdPartyUnloadNotice(text, locationUrl, pageUrl, currentPageUrl) {
-  if (!isThirdPartyUnloadPermissionsNotice({ text, locationUrl, pageUrl, currentPageUrl })) {
-    return null;
-  }
-  return `Third-party console notice (${parseHttpOrigin(locationUrl)}): ${text}`;
-}
 
 export function filterBlockingAxeViolations(violations = []) {
   return violations.filter((v) => BLOCKING_AXE_IMPACTS.has(String(v?.impact ?? "").toLowerCase()));
@@ -151,6 +122,40 @@ async function measureHorizontalOverflow(page) {
   });
 }
 
+function attachPageListeners(
+  page,
+  url,
+  { pageErrors, consoleErrors, consoleNotices, telemetryErrors }
+) {
+  if (typeof page?.on !== "function") return;
+  const getCurrentUrl = () => (typeof page.url === "function" ? page.url() : "");
+
+  page.on("pageerror", (err) => {
+    pageErrors.push(err instanceof Error ? err.message : String(err));
+  });
+  page.on("console", (msg) => {
+    if (msg?.type?.() !== "error") return;
+    const text = String(msg.text?.() ?? "console.error");
+    const notice = formatThirdPartyUnloadNotice(
+      text,
+      msg.location?.()?.url ?? "",
+      url,
+      getCurrentUrl()
+    );
+    if (notice) {
+      consoleNotices.push(notice);
+    } else {
+      consoleErrors.push(text);
+    }
+  });
+  page.on("request", (request) => {
+    const telemetryError = inspectTelemetryErrorRequest(request, url, getCurrentUrl());
+    if (telemetryError) {
+      telemetryErrors.push(telemetryError);
+    }
+  });
+}
+
 export async function auditPageTarget({
   page,
   url,
@@ -164,27 +169,11 @@ export async function auditPageTarget({
   const pageErrors = [];
   const consoleErrors = [];
   const consoleNotices = [];
+  const telemetryErrors = [];
   const errors = [];
   const notices = [];
 
-  page.on("pageerror", (err) => {
-    pageErrors.push(err instanceof Error ? err.message : String(err));
-  });
-  page.on("console", (msg) => {
-    if (msg?.type?.() !== "error") return;
-    const text = String(msg.text?.() ?? "console.error");
-    const notice = formatThirdPartyUnloadNotice(
-      text,
-      msg.location?.()?.url ?? "",
-      url,
-      typeof page.url === "function" ? page.url() : ""
-    );
-    if (notice) {
-      consoleNotices.push(notice);
-    } else {
-      consoleErrors.push(text);
-    }
-  });
+  attachPageListeners(page, url, { pageErrors, consoleErrors, consoleNotices, telemetryErrors });
 
   const { response, error: navError } = await navigateWithRetry(page, url, {
     navTimeoutMs,
@@ -194,6 +183,7 @@ export async function auditPageTarget({
       pageErrors.length = 0;
       consoleErrors.length = 0;
       consoleNotices.length = 0;
+      telemetryErrors.length = 0;
     },
   });
 
@@ -241,6 +231,9 @@ export async function auditPageTarget({
   }
   for (const msg of consoleErrors) {
     errors.push(`Console error: ${msg}`);
+  }
+  for (const msg of telemetryErrors) {
+    errors.push(msg);
   }
 
   return {
