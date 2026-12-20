@@ -955,4 +955,73 @@ describe("scripts/run-browser-audit.mjs", () => {
       )
     );
   });
+
+  it("registers a guarded pass-through page.route for /api/telemetry before navigation and ignores route.continue() rejections", async () => {
+    const events = [];
+    const registeredRoutes = [];
+    const page = {
+      url: () => "https://finance-demo.apadgett.com/",
+      on() {},
+      async route(matcher, handler) {
+        events.push("route");
+        registeredRoutes.push({ matcher, handler });
+      },
+      async goto() {
+        events.push("goto");
+        return { status: () => 200 };
+      },
+      async waitForLoadState() {},
+    };
+
+    class PassAxeBuilder {
+      withTags() {
+        return this;
+      }
+      async analyze() {
+        return { violations: [] };
+      }
+    }
+
+    const result = await auditPageTarget({
+      page,
+      url: "https://finance-demo.apadgett.com/",
+      viewport: VIEWPORTS[0],
+      AxeBuilder: PassAxeBuilder,
+      navRetries: 0,
+    });
+    assert.equal(result.ok, true);
+    assert.deepEqual(events, ["route", "goto"]);
+    assert.equal(registeredRoutes.length, 1);
+
+    const { matcher, handler } = registeredRoutes[0];
+    assert.equal(matcher(new URL("https://finance-demo.apadgett.com/api/telemetry")), true);
+    assert.equal(matcher(new URL("https://finance-demo.apadgett.com/api/telemetry/")), true);
+    assert.equal(matcher(new URL("https://finance-demo.apadgett.com/sub/api/telemetry?v=1")), true);
+    assert.equal(matcher(new URL("https://finance-demo.apadgett.com/api/telemetry-debug")), false);
+    assert.equal(matcher(new URL("https://finance-demo.apadgett.com/api/health")), false);
+    assert.equal(matcher(null), false);
+
+    let continueCalls = 0;
+    await handler({
+      async continue() {
+        continueCalls += 1;
+      },
+    });
+    assert.equal(continueCalls, 1);
+
+    // Must swallow async rejections and sync throws when page/context closes mid-beacon
+    await assert.doesNotReject(() =>
+      handler({
+        continue: () =>
+          Promise.reject(new Error("Target page, context or browser has been closed")),
+      })
+    );
+    await assert.doesNotReject(() =>
+      handler({
+        continue() {
+          throw new Error("Route already handled");
+        },
+      })
+    );
+  });
 });

@@ -68,6 +68,12 @@ export function formatThirdPartyUnloadNotice(text, locationUrl, pageUrl, current
   return `Third-party console notice (${parseHttpOrigin(locationUrl)}): ${text}`;
 }
 
+export function isTelemetryPathname(pathname) {
+  return String(pathname ?? "")
+    .replace(/\/+$/, "")
+    .endsWith("/api/telemetry");
+}
+
 export function formatTelemetryErrorBeacon({
   method,
   requestUrl,
@@ -82,8 +88,7 @@ export function formatTelemetryErrorBeacon({
   if (!parsedUrl) {
     return null;
   }
-  const normalizedPath = parsedUrl.pathname.replace(/\/+$/, "");
-  if (!normalizedPath.endsWith("/api/telemetry")) {
+  if (!isTelemetryPathname(parsedUrl.pathname)) {
     return null;
   }
   if (!isFirstPartyOrigin(parsedUrl.origin, pageUrl, currentPageUrl)) {
@@ -117,4 +122,18 @@ export function inspectTelemetryErrorRequest(request, pageUrl, currentPageUrl = 
   } catch {
     return null;
   }
+}
+
+export async function enableTelemetryBodyInterception(page) {
+  if (typeof page?.route !== "function") return;
+  await page.route(
+    (candidate) => isTelemetryPathname(candidate?.pathname),
+    async (route) => {
+      try {
+        await route?.continue?.();
+      } catch {
+        // Ignore pass-through continuation failures when a page/context closes mid-beacon.
+      }
+    }
+  );
 }

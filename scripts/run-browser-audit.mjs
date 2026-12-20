@@ -12,6 +12,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import {
+  enableTelemetryBodyInterception,
   formatTelemetryErrorBeacon,
   formatThirdPartyUnloadNotice,
   inspectTelemetryErrorRequest,
@@ -19,7 +20,11 @@ import {
 } from "./browser-audit-signals.mjs";
 import { resolveTargetUrls } from "./check-live-headers.mjs";
 
-export { formatTelemetryErrorBeacon, isThirdPartyUnloadPermissionsNotice };
+export {
+  enableTelemetryBodyInterception,
+  formatTelemetryErrorBeacon,
+  isThirdPartyUnloadPermissionsNotice,
+};
 
 export const VIEWPORTS = Object.freeze([
   Object.freeze({
@@ -174,6 +179,7 @@ export async function auditPageTarget({
   const notices = [];
 
   attachPageListeners(page, url, { pageErrors, consoleErrors, consoleNotices, telemetryErrors });
+  await enableTelemetryBodyInterception(page);
 
   const { response, error: navError } = await navigateWithRetry(page, url, {
     navTimeoutMs,
