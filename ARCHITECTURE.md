@@ -15,7 +15,7 @@
 | `src/check/` | Modular fitness checkers (`sizes`, `hygiene`, `wrangler`, `docs`, `migrations`, `workflows`, `config`, `format`, `glob`) | Node built-ins only; `<= 350` lines target / `<= 400` ceiling |
 | `.github/actions/` | Reusable composite actions (`actionlint-scan`, `browser-verify-core`, `cf-preview-core`, `check-sizes`, `gitleaks-scan`, `go-verify-core`) | SHA-pinned actions; SHA256-verified binaries (amd64 + arm64) |
 | `.github/workflows/` | Reusable stack workflows (`cf-*`, `browser-verify`, `go-verify`, `docker-publish`, `python-verify`, `ops-verify`, `health-monitor`) + self-CI & portfolio monitors | Must pass `actionlint`, `shellcheck`, and `--workflows` with 0 errors |
-| `scripts/` | Portfolio & verification scripts (`scripts/portfolio-audit.mjs`, `scripts/check-live-headers.mjs`, `scripts/run-browser-audit.mjs`) | Zero static third-party deps; `<= 350` lines target / `<= 400` ceiling |
+| `scripts/` | Portfolio & verification scripts (`scripts/portfolio-audit.mjs`, `scripts/check-live-headers.mjs`, `scripts/run-browser-audit.mjs`, `scripts/browser-audit-signals.mjs`) | Zero static third-party deps; `<= 350` lines target / `<= 400` ceiling |
 | `templates/` | Canonical `AGENTS.md`, `ARCHITECTURE.md`, ADR, and `<1s` `pre-commit` hook | Kept concise to minimize context bloat |
 
 ## 3. Package Export Topology

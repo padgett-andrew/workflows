@@ -13,10 +13,13 @@ import {
   validateSecurityHeaders,
 } from "../scripts/check-live-headers.mjs";
 import {
+  auditPageTarget,
   filterBlockingAxeViolations,
   formatAxeViolation,
+  formatTelemetryErrorBeacon,
   isThirdPartyUnloadPermissionsNotice,
   runBrowserAudit,
+  VIEWPORTS,
 } from "../scripts/run-browser-audit.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -91,6 +94,13 @@ function createMockPlaywrightDeps(scenario = {}) {
                 for (const text of scenario.consoleWarnings) {
                   for (const fn of listeners.get("console") ?? []) {
                     fn({ type: () => "warning", text: () => text });
+                  }
+                }
+              }
+              if (scenario.requests) {
+                for (const req of scenario.requests) {
+                  for (const fn of listeners.get("request") ?? []) {
+                    fn(req);
                   }
                 }
               }
@@ -693,5 +703,325 @@ describe("scripts/run-browser-audit.mjs", () => {
     assert.ok(strictFail.errors.some((e) => e.includes("Content Security Policy")));
     assert.ok(strictFail.errors.some((e) => e.includes("payment is not allowed")));
     assert.ok(strictFail.errors.some((e) => e.includes(`Console error: ${unloadText}`)));
+  });
+
+  it("fails auditPageTarget on same-origin POST /api/telemetry error beacons and ignores vitals, cross-origin, and non-JSON bodies", async () => {
+    const makeMockRequest = ({ method = "POST", url, body }) => ({
+      method: () => method,
+      url: () => url,
+      postData: () => (typeof body === "function" ? body() : body),
+    });
+
+    const createDirectPage = ({ requests = [], currentUrl, onGoto } = {}) => {
+      const listeners = new Map();
+      let activeUrl = "about:blank";
+      return {
+        url: () => activeUrl,
+        on(event, fn) {
+          const list = listeners.get(event) ?? [];
+          list.push(fn);
+          listeners.set(event, list);
+        },
+        async goto(url) {
+          activeUrl = currentUrl ?? url;
+          if (onGoto) {
+            return onGoto({ url, listeners });
+          }
+          for (const req of requests) {
+            for (const fn of listeners.get("request") ?? []) {
+              fn(req);
+            }
+          }
+          return { status: () => 200 };
+        },
+        async waitForLoadState() {},
+      };
+    };
+
+    class PassAxeBuilder {
+      withTags() {
+        return this;
+      }
+      async analyze() {
+        return { violations: [] };
+      }
+    }
+
+    const baseUrl = "https://finance-demo.apadgett.com/";
+    const desktopViewport = VIEWPORTS[0];
+
+    // 1. Same-origin POST /api/telemetry with kind === "error" fails auditPageTarget
+    const errorBeaconPage = createDirectPage({
+      requests: [
+        makeMockRequest({
+          url: "https://finance-demo.apadgett.com/api/telemetry",
+          body: JSON.stringify({
+            kind: "error",
+            name: "Error",
+            source: "RootErrorFallback",
+            message: "Hydration mismatch on root tree",
+          }),
+        }),
+      ],
+    });
+    const errorBeaconResult = await auditPageTarget({
+      page: errorBeaconPage,
+      url: baseUrl,
+      viewport: desktopViewport,
+      AxeBuilder: PassAxeBuilder,
+      navRetries: 0,
+    });
+    assert.equal(errorBeaconResult.ok, false);
+    assert.deepEqual(errorBeaconResult.errors, [
+      "Client telemetry error beacon (RootErrorFallback/Error): Hydration mismatch on root tree",
+    ]);
+
+    // 2. Same-origin POST /api/telemetry with kind === "vital" does NOT fail
+    const vitalBeaconPage = createDirectPage({
+      requests: [
+        makeMockRequest({
+          url: "https://finance-demo.apadgett.com/api/telemetry",
+          body: JSON.stringify({ kind: "vital", name: "LCP", value: 250 }),
+        }),
+      ],
+    });
+    const vitalBeaconResult = await auditPageTarget({
+      page: vitalBeaconPage,
+      url: baseUrl,
+      viewport: desktopViewport,
+      AxeBuilder: PassAxeBuilder,
+      navRetries: 0,
+    });
+    assert.equal(vitalBeaconResult.ok, true);
+    assert.deepEqual(vitalBeaconResult.errors, []);
+
+    // 3. Cross-origin telemetry POSTs, non-JSON bodies, GETs, non-telemetry endpoints, and throwing postData do not crash or fail
+    const noisyPage = createDirectPage({
+      requests: [
+        makeMockRequest({
+          url: "https://third-party.example/api/telemetry",
+          body: JSON.stringify({
+            kind: "error",
+            name: "Error",
+            source: "ThirdPartyWidget",
+            message: "Ignore cross-origin error",
+          }),
+        }),
+        makeMockRequest({
+          url: "https://finance-demo.apadgett.com/api/telemetry",
+          body: "not valid json {{{",
+        }),
+        makeMockRequest({
+          url: "https://finance-demo.apadgett.com/api/telemetry",
+          body: null,
+        }),
+        makeMockRequest({
+          url: "https://finance-demo.apadgett.com/api/telemetry",
+          body: JSON.stringify(["not", "an", "object"]),
+        }),
+        makeMockRequest({
+          url: "https://finance-demo.apadgett.com/api/telemetry",
+          body: () => {
+            throw new Error("Binary postData unreadable");
+          },
+        }),
+        makeMockRequest({
+          method: "GET",
+          url: "https://finance-demo.apadgett.com/api/telemetry",
+          body: JSON.stringify({ kind: "error", name: "Error", message: "GET ignored" }),
+        }),
+        makeMockRequest({
+          url: "https://finance-demo.apadgett.com/api/telemetry-debug",
+          body: JSON.stringify({ kind: "error", name: "Error", message: "Wrong path" }),
+        }),
+        makeMockRequest({
+          url: "https://finance-demo.apadgett.com/api/other",
+          body: JSON.stringify({ kind: "error", name: "Error", message: "Other API" }),
+        }),
+        null,
+      ],
+    });
+    const noisyResult = await auditPageTarget({
+      page: noisyPage,
+      url: baseUrl,
+      viewport: desktopViewport,
+      AxeBuilder: PassAxeBuilder,
+      navRetries: 0,
+    });
+    assert.equal(noisyResult.ok, true, `Expected pass, got: ${noisyResult.errors.join("; ")}`);
+    assert.deepEqual(noisyResult.errors, []);
+
+    // 4. Redirected first-party origin and subpath/query telemetry beacons are caught, and fallback labels stay readable
+    assert.equal(
+      formatTelemetryErrorBeacon({
+        method: "post",
+        requestUrl: "https://www.finance.apadgett.com/sub/api/telemetry?v=1",
+        postData: JSON.stringify({ kind: "error", message: "Fallback label check" }),
+        pageUrl: "https://finance.apadgett.com/",
+        currentPageUrl: "https://www.finance.apadgett.com/login",
+      }),
+      "Client telemetry error beacon (unknown): Fallback label check"
+    );
+    assert.equal(
+      formatTelemetryErrorBeacon({
+        method: "POST",
+        requestUrl: "https://finance.apadgett.com/api/telemetry/",
+        postData: JSON.stringify({ kind: "error", source: "RouteErrorCard" }),
+        pageUrl: "https://finance.apadgett.com/",
+      }),
+      "Client telemetry error beacon (RouteErrorCard): (no message)"
+    );
+
+    // 5. Retries reset collected telemetryErrors inside onBeforeAttempt alongside pageErrors/consoleErrors
+    let attempt = 0;
+    const retryPage = createDirectPage({
+      onGoto({ listeners }) {
+        attempt += 1;
+        if (attempt === 1) {
+          for (const fn of listeners.get("request") ?? []) {
+            fn(
+              makeMockRequest({
+                url: "https://finance-demo.apadgett.com/api/telemetry",
+                body: JSON.stringify({
+                  kind: "error",
+                  name: "Error",
+                  source: "RootErrorFallback",
+                  message: "Transient 503 boot error",
+                }),
+              })
+            );
+          }
+          return { status: () => 503 };
+        }
+        return { status: () => 200 };
+      },
+    });
+    const retryResult = await auditPageTarget({
+      page: retryPage,
+      url: baseUrl,
+      viewport: desktopViewport,
+      AxeBuilder: PassAxeBuilder,
+      navRetries: 1,
+      navRetryDelayMs: 0,
+    });
+    assert.equal(
+      retryResult.ok,
+      true,
+      `Expected clean retry, got: ${retryResult.errors.join("; ")}`
+    );
+    assert.equal(attempt, 2);
+
+    // 6. Minimal mocked page objects without page.on or page.url remain backward compatible
+    const minimalPage = {
+      async goto() {
+        return { status: () => 200 };
+      },
+    };
+    const minimalResult = await auditPageTarget({
+      page: minimalPage,
+      url: baseUrl,
+      viewport: desktopViewport,
+      AxeBuilder: PassAxeBuilder,
+      navRetries: 0,
+    });
+    assert.equal(minimalResult.ok, true);
+    assert.deepEqual(minimalResult.errors, []);
+
+    // 7. End-to-end runBrowserAudit surfaces telemetry error beacons per viewport
+    const beaconAuditMock = createMockPlaywrightDeps({
+      requests: [
+        makeMockRequest({
+          url: "https://pr-12-site.workers.dev/api/telemetry",
+          body: JSON.stringify({
+            kind: "error",
+            name: "TypeError",
+            source: "RouteErrorCard",
+            message: "Cannot read properties of undefined",
+          }),
+        }),
+      ],
+    });
+    const beaconReport = await runBrowserAudit({
+      targetUrl: "https://pr-12-site.workers.dev",
+      loadDeps: () => beaconAuditMock,
+      navRetries: 0,
+    });
+    assert.equal(beaconReport.ok, false);
+    assert.ok(
+      beaconReport.errors.some((e) =>
+        e.includes(
+          "Client telemetry error beacon (RouteErrorCard/TypeError): Cannot read properties of undefined"
+        )
+      )
+    );
+  });
+
+  it("registers a guarded pass-through page.route for /api/telemetry before navigation and ignores route.continue() rejections", async () => {
+    const events = [];
+    const registeredRoutes = [];
+    const page = {
+      url: () => "https://finance-demo.apadgett.com/",
+      on() {},
+      async route(matcher, handler) {
+        events.push("route");
+        registeredRoutes.push({ matcher, handler });
+      },
+      async goto() {
+        events.push("goto");
+        return { status: () => 200 };
+      },
+      async waitForLoadState() {},
+    };
+
+    class PassAxeBuilder {
+      withTags() {
+        return this;
+      }
+      async analyze() {
+        return { violations: [] };
+      }
+    }
+
+    const result = await auditPageTarget({
+      page,
+      url: "https://finance-demo.apadgett.com/",
+      viewport: VIEWPORTS[0],
+      AxeBuilder: PassAxeBuilder,
+      navRetries: 0,
+    });
+    assert.equal(result.ok, true);
+    assert.deepEqual(events, ["route", "goto"]);
+    assert.equal(registeredRoutes.length, 1);
+
+    const { matcher, handler } = registeredRoutes[0];
+    assert.equal(matcher(new URL("https://finance-demo.apadgett.com/api/telemetry")), true);
+    assert.equal(matcher(new URL("https://finance-demo.apadgett.com/api/telemetry/")), true);
+    assert.equal(matcher(new URL("https://finance-demo.apadgett.com/sub/api/telemetry?v=1")), true);
+    assert.equal(matcher(new URL("https://finance-demo.apadgett.com/api/telemetry-debug")), false);
+    assert.equal(matcher(new URL("https://finance-demo.apadgett.com/api/health")), false);
+    assert.equal(matcher(null), false);
+
+    let continueCalls = 0;
+    await handler({
+      async continue() {
+        continueCalls += 1;
+      },
+    });
+    assert.equal(continueCalls, 1);
+
+    // Must swallow async rejections and sync throws when page/context closes mid-beacon
+    await assert.doesNotReject(() =>
+      handler({
+        continue: () =>
+          Promise.reject(new Error("Target page, context or browser has been closed")),
+      })
+    );
+    await assert.doesNotReject(() =>
+      handler({
+        continue() {
+          throw new Error("Route already handled");
+        },
+      })
+    );
   });
 });
