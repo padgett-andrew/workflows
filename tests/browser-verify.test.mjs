@@ -15,6 +15,7 @@ import {
 import {
   filterBlockingAxeViolations,
   formatAxeViolation,
+  isThirdPartyUnloadPermissionsNotice,
   runBrowserAudit,
 } from "../scripts/run-browser-audit.mjs";
 
@@ -50,15 +51,20 @@ function createMockPlaywrightDeps(scenario = {}) {
       return {
         async newContext(opts) {
           const listeners = new Map();
+          let currentUrl = "about:blank";
           const page = {
             _viewport: opts.viewport,
             _isMobile: opts.isMobile,
+            url() {
+              return currentUrl;
+            },
             on(event, fn) {
               const list = listeners.get(event) ?? [];
               list.push(fn);
               listeners.set(event, list);
             },
             async goto(url) {
+              currentUrl = scenario.redirectUrl ?? url;
               visited.push({ url, width: opts.viewport.width, height: opts.viewport.height });
               if (scenario.onGoto) {
                 return scenario.onGoto({ url, viewport: opts.viewport, listeners });
@@ -69,9 +75,15 @@ function createMockPlaywrightDeps(scenario = {}) {
                 }
               }
               if (scenario.consoleErrors) {
-                for (const text of scenario.consoleErrors) {
+                for (const entry of scenario.consoleErrors) {
+                  const text = typeof entry === "string" ? entry : entry.text;
+                  const locationUrl = typeof entry === "string" ? "" : (entry.url ?? "");
                   for (const fn of listeners.get("console") ?? []) {
-                    fn({ type: () => "error", text: () => text });
+                    fn({
+                      type: () => "error",
+                      text: () => text,
+                      location: () => ({ url: locationUrl, lineNumber: 0, columnNumber: 0 }),
+                    });
                   }
                 }
               }
@@ -551,5 +563,135 @@ describe("scripts/run-browser-audit.mjs", () => {
       failedReport.errors.some((e) => e.includes("Document returned HTTP 503")),
       false
     );
+  });
+
+  it("downgrades ONLY cross-origin Chromium unload Permissions-Policy deprecation logs to non-fatal notices", async () => {
+    const unloadText = "Permissions policy violation: unload is not allowed in this document.";
+    const target = "https://pr-5-kantorei-web.apadgettski.workers.dev/support";
+    const thirdPartyScript = "https://secure.lglforms.com/assets/form_engine/application-abc123.js";
+
+    assert.equal(
+      isThirdPartyUnloadPermissionsNotice({
+        text: unloadText,
+        locationUrl: thirdPartyScript,
+        pageUrl: target,
+        currentPageUrl: target,
+      }),
+      true
+    );
+    assert.equal(
+      isThirdPartyUnloadPermissionsNotice({
+        text: unloadText,
+        locationUrl: "https://pr-5-kantorei-web.apadgettski.workers.dev/_astro/app.js",
+        pageUrl: target,
+        currentPageUrl: target,
+      }),
+      false
+    );
+    assert.equal(
+      isThirdPartyUnloadPermissionsNotice({
+        text: unloadText,
+        locationUrl: "https://www.kantorei.net/_astro/app.js",
+        pageUrl: "https://kantorei.net/support",
+        currentPageUrl: "https://www.kantorei.net/support",
+      }),
+      false
+    );
+    for (const badLocation of ["", "about:blank", "javascript:void(0)", "data:text/javascript,1"]) {
+      assert.equal(
+        isThirdPartyUnloadPermissionsNotice({
+          text: unloadText,
+          locationUrl: badLocation,
+          pageUrl: target,
+          currentPageUrl: target,
+        }),
+        false,
+        `Expected location "${badLocation}" to fail closed`
+      );
+    }
+    assert.equal(
+      isThirdPartyUnloadPermissionsNotice({
+        text: "Permissions policy violation: payment is not allowed in this document.",
+        locationUrl: thirdPartyScript,
+        pageUrl: target,
+        currentPageUrl: target,
+      }),
+      false
+    );
+    assert.equal(
+      isThirdPartyUnloadPermissionsNotice({
+        text: "Refused to load the script 'https://evil.example/x.js' because it violates the following Content Security Policy directive",
+        locationUrl: thirdPartyScript,
+        pageUrl: target,
+        currentPageUrl: target,
+      }),
+      false
+    );
+
+    const thirdPartyUnloadMock = createMockPlaywrightDeps({
+      consoleErrors: [{ text: unloadText, url: thirdPartyScript }],
+    });
+    const passReport = await runBrowserAudit({
+      targetUrl: "https://pr-5-kantorei-web.apadgettski.workers.dev",
+      axePaths: "/support",
+      loadDeps: () => thirdPartyUnloadMock,
+      navRetries: 0,
+    });
+    assert.equal(passReport.ok, true, `Expected pass, got: ${passReport.errors.join("; ")}`);
+    assert.equal(passReport.errors.length, 0);
+    assert.equal(passReport.results.length, 2);
+    for (const result of passReport.results) {
+      assert.ok(
+        result.notices.some(
+          (n) =>
+            n.includes("Third-party console notice (https://secure.lglforms.com)") &&
+            n.includes(unloadText)
+        )
+      );
+    }
+
+    const firstPartyUnloadMock = createMockPlaywrightDeps({
+      consoleErrors: [
+        {
+          text: unloadText,
+          url: "https://pr-5-kantorei-web.apadgettski.workers.dev/_astro/app.js",
+        },
+      ],
+    });
+    const firstPartyFail = await runBrowserAudit({
+      targetUrl: "https://pr-5-kantorei-web.apadgettski.workers.dev",
+      axePaths: "/support",
+      loadDeps: () => firstPartyUnloadMock,
+      navRetries: 0,
+    });
+    assert.equal(firstPartyFail.ok, false);
+    assert.ok(firstPartyFail.errors.some((e) => e.includes(`Console error: ${unloadText}`)));
+
+    const cspAndOtherErrorsMock = createMockPlaywrightDeps({
+      consoleErrors: [
+        {
+          text: "Refused to connect to 'https://evil.example/api' because it violates the following Content Security Policy directive",
+          url: thirdPartyScript,
+        },
+        {
+          text: "Permissions policy violation: payment is not allowed in this document.",
+          url: thirdPartyScript,
+        },
+        {
+          text: unloadText,
+          url: "",
+        },
+      ],
+    });
+    const strictFail = await runBrowserAudit({
+      targetUrl: "https://pr-5-kantorei-web.apadgettski.workers.dev",
+      axePaths: "/support",
+      loadDeps: () => cspAndOtherErrorsMock,
+      navRetries: 0,
+    });
+    assert.equal(strictFail.ok, false);
+    assert.ok(strictFail.errors.some((e) => e.includes("Content Security Policy")));
+    assert.ok(strictFail.errors.some((e) => e.includes("payment is not allowed")));
+    assert.ok(strictFail.errors.some((e) => e.includes(`Console error: ${unloadText}`)));
   });
 });
