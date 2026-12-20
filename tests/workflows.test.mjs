@@ -173,6 +173,8 @@ describe("GitHub Actions workflows & composite actions invariants", () => {
     );
     assert.ok(browserCore.includes("scripts/check-live-headers.mjs"));
     assert.ok(browserCore.includes("scripts/run-browser-audit.mjs"));
+    assert.equal(browserCore.includes("init -y"), false);
+    assert.match(browserCore, /printf '\{"private":true\}\\n' > "\$\{TOOLS_DIR\}\/package\.json"/);
 
     const checkSizes = fs.readFileSync(path.join(ACTIONS_DIR, "check-sizes/action.yml"), "utf8");
     assert.ok(checkSizes.includes("bin/padgett-check.mjs"));
