@@ -1,6 +1,6 @@
 {
   "name": "@apadgett/standards",
-  "version": "2.2.0",
+  "version": "2.2.1",
   "description": "Shared engineering standards, lint/typecheck/architecture presets, fitness CLI, and reusable GitHub Actions workflows for padgett-andrew repositories.",
   "type": "module",
   "private": false,

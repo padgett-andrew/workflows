@@ -34,6 +34,43 @@ export const VIEWPORTS = Object.freeze([
 
 export const WCAG_AA_TAGS = Object.freeze(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]);
 export const BLOCKING_AXE_IMPACTS = new Set(["serious", "critical"]);
+const THIRD_PARTY_UNLOAD_POLICY_RE = /^Permissions policy violation: unload is not allowed/i;
+
+function parseHttpOrigin(rawUrl) {
+  if (typeof rawUrl !== "string" || !rawUrl.trim()) return null;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    return parsed.origin === "null" ? null : parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+export function isThirdPartyUnloadPermissionsNotice({
+  text,
+  locationUrl,
+  pageUrl,
+  currentPageUrl,
+}) {
+  if (!THIRD_PARTY_UNLOAD_POLICY_RE.test(String(text ?? "").trim())) {
+    return false;
+  }
+  const sourceOrigin = parseHttpOrigin(locationUrl);
+  const targetOrigin = parseHttpOrigin(pageUrl);
+  if (!sourceOrigin || !targetOrigin || sourceOrigin === targetOrigin) {
+    return false;
+  }
+  const activeOrigin = parseHttpOrigin(currentPageUrl);
+  return !activeOrigin || sourceOrigin !== activeOrigin;
+}
+
+function formatThirdPartyUnloadNotice(text, locationUrl, pageUrl, currentPageUrl) {
+  if (!isThirdPartyUnloadPermissionsNotice({ text, locationUrl, pageUrl, currentPageUrl })) {
+    return null;
+  }
+  return `Third-party console notice (${parseHttpOrigin(locationUrl)}): ${text}`;
+}
 
 export function filterBlockingAxeViolations(violations = []) {
   return violations.filter((v) => BLOCKING_AXE_IMPACTS.has(String(v?.impact ?? "").toLowerCase()));
@@ -126,6 +163,7 @@ export async function auditPageTarget({
 }) {
   const pageErrors = [];
   const consoleErrors = [];
+  const consoleNotices = [];
   const errors = [];
   const notices = [];
 
@@ -133,8 +171,18 @@ export async function auditPageTarget({
     pageErrors.push(err instanceof Error ? err.message : String(err));
   });
   page.on("console", (msg) => {
-    if (msg?.type?.() === "error") {
-      consoleErrors.push(String(msg.text?.() ?? "console.error"));
+    if (msg?.type?.() !== "error") return;
+    const text = String(msg.text?.() ?? "console.error");
+    const notice = formatThirdPartyUnloadNotice(
+      text,
+      msg.location?.()?.url ?? "",
+      url,
+      typeof page.url === "function" ? page.url() : ""
+    );
+    if (notice) {
+      consoleNotices.push(notice);
+    } else {
+      consoleErrors.push(text);
     }
   });
 
@@ -145,6 +193,7 @@ export async function auditPageTarget({
     onBeforeAttempt: () => {
       pageErrors.length = 0;
       consoleErrors.length = 0;
+      consoleNotices.length = 0;
     },
   });
 
@@ -184,6 +233,9 @@ export async function auditPageTarget({
     }
   }
 
+  for (const notice of consoleNotices) {
+    notices.push(notice);
+  }
   for (const msg of pageErrors) {
     errors.push(`Uncaught pageerror: ${msg}`);
   }

@@ -13,7 +13,7 @@ Ensure `.npmrc` includes `allow-git=root` (required by npm 12+ on Node 24 for Gi
 ```json
 {
   "devDependencies": {
-    "@apadgett/standards": "github:padgett-andrew/workflows#v2.2.0"
+    "@apadgett/standards": "github:padgett-andrew/workflows#v2.2.1"
   }
 }
 ```
@@ -90,9 +90,9 @@ Web apps consuming `@apadgett/design` can expose its bundled skills (including `
 3. Tag, move floating `v2`, and publish a GitHub Release:
 
 ```bash
-git tag -a v2.2.0 -m "v2.2.0"
-git tag -fa v2 -m "v2 — v2.2.0"
-git push origin main v2.2.0
+git tag -a v2.2.1 -m "v2.2.1"
+git tag -fa v2 -m "v2 — v2.2.1"
+git push origin main v2.2.1
 git push --force origin refs/tags/v2
-gh release create v2.2.0 --title "v2.2.0" --generate-notes
+gh release create v2.2.1 --title "v2.2.1" --generate-notes
 ```
