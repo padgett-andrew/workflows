@@ -32,17 +32,17 @@ describe("padgett-check: sizes", () => {
     assert.equal(countLines("a\r\nb\r\n"), 2);
   });
 
-  it("enforces 400-line target warning, 500-line ceiling, CSS & scripts coverage, and allowlist ratchet", () => {
+  it("enforces 400-line target warning, 750-line ceiling, CSS & scripts coverage, and allowlist ratchet", () => {
     const dir = makeTempRepo();
     try {
       writeFile(dir, "src/ok.ts", linesOf(100));
       writeFile(dir, "src/warn.css", linesOf(420, false));
-      writeFile(dir, "scripts/huge.mjs", linesOf(510, false));
-      writeFile(dir, "src/legacy-ok.ts", linesOf(550));
-      writeFile(dir, "src/legacy-grown.ts", linesOf(560));
+      writeFile(dir, "scripts/huge.mjs", linesOf(760, false));
+      writeFile(dir, "src/legacy-ok.ts", linesOf(800));
+      writeFile(dir, "src/legacy-grown.ts", linesOf(810));
       writeFile(dir, "src/legacy-stale.ts", linesOf(300));
-      writeFile(dir, "src/legacy-expired.ts", linesOf(520));
-      writeFile(dir, "src/gen/ignored.ts", linesOf(800));
+      writeFile(dir, "src/legacy-expired.ts", linesOf(780));
+      writeFile(dir, "src/gen/ignored.ts", linesOf(900));
       writeFile(
         dir,
         "standards.json",
@@ -50,10 +50,10 @@ describe("padgett-check: sizes", () => {
           sizes: {
             exclude: ["src/gen/**"],
             allowlist: {
-              "src/legacy-ok.ts": { maxLines: 560, expires: "2099-01-01" },
-              "src/legacy-grown.ts": { maxLines: 550, expires: "2099-01-01" },
-              "src/legacy-stale.ts": { maxLines: 520, expires: "2099-01-01" },
-              "src/legacy-expired.ts": { maxLines: 540, expires: "2020-01-01" },
+              "src/legacy-ok.ts": { maxLines: 820, expires: "2099-01-01" },
+              "src/legacy-grown.ts": { maxLines: 800, expires: "2099-01-01" },
+              "src/legacy-stale.ts": { maxLines: 800, expires: "2099-01-01" },
+              "src/legacy-expired.ts": { maxLines: 800, expires: "2020-01-01" },
             },
           },
         })
@@ -75,7 +75,7 @@ describe("padgett-check: sizes", () => {
       assert.equal(byFile.get("src/legacy-expired.ts")?.ruleId, "FILE_SIZE_ALLOWLIST_EXPIRED");
 
       const formatted = formatIssue(byFile.get("scripts/huge.mjs"));
-      assert.match(formatted, /^\[FILE_SIZE_CEILING\] scripts\/huge\.mjs:510 — .+ -> .+ -> .+$/);
+      assert.match(formatted, /^\[FILE_SIZE_CEILING\] scripts\/huge\.mjs:760 — .+ -> .+ -> .+$/);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

@@ -32,10 +32,11 @@
           }
         },
         "noExcessiveLinesPerFunction": {
-          "level": "error",
+          "level": "warn",
           "options": {
-            "maxLines": 120,
-            "skipBlankLines": true
+            "maxLines": 150,
+            "skipBlankLines": true,
+            "skipIifes": true
           }
         }
       },
@@ -58,6 +59,16 @@
     }
   },
   "overrides": [
+    {
+      "includes": ["**/*.tsx", "**/*.jsx"],
+      "linter": {
+        "rules": {
+          "complexity": {
+            "noExcessiveLinesPerFunction": "off"
+          }
+        }
+      }
+    },
     {
       "includes": ["tests/**", "**/*.test.*", "**/*.spec.*"],
       "linter": {

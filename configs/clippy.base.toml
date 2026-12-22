@@ -1,0 +1,13 @@
+# Reference Rust Clippy configuration for padgett-andrew Rust repositories.
+# Copy to repo-root `clippy.toml` and pair with `[lints.clippy]` in `Cargo.toml`
+# (e.g. `cognitive_complexity = "deny"`, `too_many_lines = "warn"`, `too_many_arguments = "warn"`).
+#
+# Targets real branching complexity rather than blind file-length caps;
+# inline `#[cfg(test)]` modules are excluded from production budgets by `padgett-check --sizes`.
+
+cognitive-complexity-threshold = 20
+too-many-lines-threshold = 120
+too-many-arguments-threshold = 7
+type-complexity-threshold = 250
+allow-expect-in-tests = true
+allow-unwrap-in-tests = true

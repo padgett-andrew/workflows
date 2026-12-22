@@ -102,6 +102,22 @@ describe("shared config presets & package manifest", () => {
     assert.equal(biomeWorker.$schema, biomeBase.$schema);
     assert.ok(ciYaml.includes("@biomejs/biome@2.6.11"));
     assert.equal(biomeBase.linter.rules.a11y.useSemanticElements, undefined);
+    assert.equal(biomeBase.linter.rules.complexity.noExcessiveCognitiveComplexity.level, "error");
+    assert.equal(
+      biomeBase.linter.rules.complexity.noExcessiveCognitiveComplexity.options.maxAllowedComplexity,
+      20
+    );
+    assert.equal(biomeBase.linter.rules.complexity.noExcessiveLinesPerFunction.level, "warn");
+    assert.equal(
+      biomeBase.linter.rules.complexity.noExcessiveLinesPerFunction.options.maxLines,
+      150
+    );
+    assert.equal(
+      biomeBase.linter.rules.complexity.noExcessiveLinesPerFunction.options.skipIifes,
+      true
+    );
+    const tsxOverride = biomeBase.overrides.find((o) => o.includes.includes("**/*.tsx"));
+    assert.equal(tsxOverride?.linter?.rules?.complexity?.noExcessiveLinesPerFunction, "off");
     assert.ok(biomeWorker.overrides[0].includes.includes("src/node/**"));
   });
 
@@ -154,13 +170,21 @@ describe("shared config presets & package manifest", () => {
     assert.match(gitleaks, /\\\.dev\\\.vars\\\.\(example\|template\|sample\)/);
 
     const golangci = fs.readFileSync(path.join(REPO_ROOT, "configs/golangci.base.yml"), "utf8");
-    assert.match(golangci, /lines:\s*80/);
-    assert.match(golangci, /statements:\s*50/);
+    assert.match(golangci, /lines:\s*120/);
+    assert.match(golangci, /statements:\s*60/);
     assert.match(golangci, /min-complexity:\s*4/);
 
     const ruff = fs.readFileSync(path.join(REPO_ROOT, "configs/ruff.base.toml"), "utf8");
     assert.match(ruff, /line-length\s*=\s*115/);
-    assert.match(ruff, /max-args\s*=\s*6/);
+    assert.match(ruff, /"PLR0911"/);
+    assert.match(ruff, /max-args\s*=\s*8/);
+    assert.match(ruff, /max-statements\s*=\s*60/);
+
+    const clippy = fs.readFileSync(path.join(REPO_ROOT, "configs/clippy.base.toml"), "utf8");
+    assert.match(clippy, /cognitive-complexity-threshold\s*=\s*20/);
+    assert.match(clippy, /too-many-lines-threshold\s*=\s*120/);
+    assert.match(clippy, /allow-expect-in-tests\s*=\s*true/);
+    assert.match(clippy, /allow-unwrap-in-tests\s*=\s*true/);
 
     // Copy templates/ARCHITECTURE.md into a fresh consumer dir with standard src/ & tests/
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "template-arch-test-"));

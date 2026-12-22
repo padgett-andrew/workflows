@@ -14,7 +14,7 @@ Usage:
 
 Check flags:
   --all                 Run all five checks (default when no check flag is given)
-  --sizes               400-line warn / 500-line ceiling file-size budget check
+  --sizes               Logical-line size & append-growth check (400 warn / 750 ceiling; 600/1000 .rs)
   --hygiene             Tracked secret files, Node/Docker parity, Wrangler, .npmrc, theme-init checks
   --docs                Verify backticked repo paths, relative links, npm scripts, and Make targets
   --migrations          Expand-and-contract SQL migration guard (Drizzle + Goose)
@@ -27,6 +27,9 @@ Size override flags (optional; override standards.json; support --flag=value):
   --exclude-suffixes <csv>  Comma-separated file suffixes to exclude
   --target-limit <n>        Soft warning line threshold
   --hard-limit <n>          Hard failure line ceiling
+  --base <ref>              Git base ref for append-growth checks (auto-uses GITHUB_BASE_REF in PR CI)
+  --max-growth <n|off>      Max net lines appended to an existing oversized file (default: 100)
+  --count-mode <mode>       Line counting mode: "logical" (default) or "raw"
 
 General flags:
   --cwd <dir>           Repository root to check (default: current working directory)
@@ -46,6 +49,20 @@ function splitCsv(value, flag, { allowEmpty = false } = {}) {
   return items;
 }
 
+function parseMaxGrowthFlag(value) {
+  const norm = value.trim().toLowerCase();
+  if (norm === "off" || norm === "false" || norm === "none") return false;
+  return parsePositiveInt(value, "--max-growth");
+}
+
+function parseCountModeFlag(value) {
+  const norm = value.trim().toLowerCase();
+  if (norm !== "logical" && norm !== "raw") {
+    throw new Error(`Invalid --count-mode: "${value}" (expected "logical" or "raw").`);
+  }
+  return norm;
+}
+
 const CHECK_FLAGS = new Map([
   ["--all", ALL_CHECKS],
   ["--sizes", ["sizes"]],
@@ -62,6 +79,9 @@ const SIZE_VALUE_FLAGS = new Map([
   ["--exclude-suffixes", ["excludeSuffixes", (v) => splitCsv(v, "--exclude-suffixes")]],
   ["--target-limit", ["targetLimit", (v) => parsePositiveInt(v, "--target-limit")]],
   ["--hard-limit", ["hardLimit", (v) => parsePositiveInt(v, "--hard-limit")]],
+  ["--base", ["baseRef", (v) => v.trim()]],
+  ["--max-growth", ["maxGrowthLines", parseMaxGrowthFlag]],
+  ["--count-mode", ["countMode", parseCountModeFlag]],
 ]);
 
 function takeFlagValue(argv, index, flag, inlineValue) {

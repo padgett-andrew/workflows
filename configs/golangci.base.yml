@@ -29,8 +29,8 @@ linters:
     gocognit:
       min-complexity: 20
     funlen:
-      lines: 80
-      statements: 50
+      lines: 120
+      statements: 60
       ignore-comments: true
     nestif:
       min-complexity: 4
