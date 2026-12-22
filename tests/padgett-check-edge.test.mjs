@@ -153,9 +153,9 @@ describe("padgett-check: sizes, format, and glob edge cases", () => {
   it("enforces path-boundary excludePrefixes, reports orphaned allowlist entries & missing explicit roots, and escapes GHA annotations", () => {
     const dir = makeTempRepo();
     try {
-      writeFile(dir, "src/gen/auto.ts", `${"a\n".repeat(600)}`);
-      writeFile(dir, "src/generator.ts", `${"a\n".repeat(520)}`);
-      writeFile(dir, "src/legacy.ts", `${"a\n".repeat(530)}`);
+      writeFile(dir, "src/gen/auto.ts", `${"a\n".repeat(800)}`);
+      writeFile(dir, "src/generator.ts", `${"a\n".repeat(770)}`);
+      writeFile(dir, "src/legacy.ts", `${"a\n".repeat(780)}`);
       writeFile(
         dir,
         "standards.json",
@@ -164,8 +164,8 @@ describe("padgett-check: sizes, format, and glob edge cases", () => {
             roots: ["src", "missing-dir"],
             excludePrefixes: ["src/gen"],
             allowlist: {
-              "./src/legacy.ts": 550,
-              "src/deleted.ts": 600,
+              "./src/legacy.ts": 800,
+              "src/deleted.ts": 800,
             },
           },
         })

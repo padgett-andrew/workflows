@@ -26,7 +26,7 @@ Ensure `.npmrc` includes `allow-git=root` (required by npm 12+ on Node 24 for Gi
 - **SolidJS 2.0 ESLint (`eslint.config.mjs`):** `import { createSolidEslintConfig } from "@apadgett/standards/eslint-solid"; export default createSolidEslintConfig();`
 - **Dependency Cruiser (`.dependency-cruiser.cjs`):** `const { createDepcruiseConfig } = require("@apadgett/standards/depcruise");` (supports `unresolvableAllowlist` and `orphanExclusions`)
 - **Renovate (`renovate.json`):** `"extends": ["github>padgett-andrew/workflows//configs/renovate.json"]`
-- **Python / Go / Secrets reference configs:** `configs/ruff.base.toml`, `configs/golangci.base.yml`, `configs/gitleaks.toml`
+- **Python / Go / Rust / Secrets reference configs:** `configs/ruff.base.toml`, `configs/golangci.base.yml`, `configs/clippy.base.toml`, `configs/gitleaks.toml`
 
 ## Fitness CLI (`npx padgett-check`)
 
@@ -34,7 +34,7 @@ Zero-dependency ESM CLI driven by an optional repo-root `standards.json` (schema
 
 ```bash
 npx padgett-check --all          # Run sizes, hygiene, docs, migrations, and workflows checks
-npx padgett-check --sizes        # 400-line warn / 500-line ceiling (with ratchet & orphan detection)
+npx padgett-check --sizes        # Logical-line budgets (400 warn / 750 cap; 600/1000 .rs, #[cfg(test)] excluded), append-growth guard, permanent & ratchet allowlists
 npx padgett-check --hygiene      # Forbidden tracked files, Node/Docker parity, Wrangler, .npmrc, theme-init sync
 npx padgett-check --docs         # Verify backticked paths, relative links, shell-fence scripts, and Make targets
 npx padgett-check --migrations   # Expand-and-contract SQL guard (SQL lexer + Drizzle folders + Goose Up-section)

@@ -20,14 +20,17 @@ select = [
   "ARG",  # flake8-unused-arguments
 ]
 
+ignore = [
+  "PLR0911", # Early-return guard clauses reduce nesting and cognitive complexity
+]
+
 [lint.mccabe]
 max-complexity = 12
 
 [lint.pylint]
-max-args = 6
+max-args = 8
 max-branches = 12
-max-returns = 6
-max-statements = 50
+max-statements = 60
 
 [lint.per-file-ignores]
 "tests/**" = ["S101", "PLR2004", "ARG001", "ARG002"]

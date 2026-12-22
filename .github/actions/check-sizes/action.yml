@@ -1,5 +1,5 @@
 name: Check Source File Sizes
-description: Enforces the 400-line warning target and 500-line hard ceiling via padgett-check
+description: Enforces logical-line size budgets and append-growth guards via padgett-check
 
 inputs:
   roots:
@@ -19,13 +19,25 @@ inputs:
     required: false
     default: ""
   target-limit:
-    description: Soft warning line-count target
+    description: Soft warning logical-line target
     required: false
     default: "400"
   hard-limit:
-    description: Hard failure line-count ceiling
+    description: Hard failure logical-line ceiling
     required: false
-    default: "500"
+    default: "750"
+  base-ref:
+    description: Optional git base ref for append-growth checks (auto-uses GITHUB_BASE_REF if fetched)
+    required: false
+    default: ""
+  max-growth:
+    description: Max net logical lines appended to an existing oversized file (or "off" to disable)
+    required: false
+    default: ""
+  count-mode:
+    description: Line counting mode ("logical" or "raw")
+    required: false
+    default: ""
 
 runs:
   using: composite
@@ -40,6 +52,9 @@ runs:
         INPUT_EXCLUDE_SUFFIXES: ${{ inputs.exclude-suffixes }}
         INPUT_TARGET_LIMIT: ${{ inputs.target-limit }}
         INPUT_HARD_LIMIT: ${{ inputs.hard-limit }}
+        INPUT_BASE_REF: ${{ inputs.base-ref }}
+        INPUT_MAX_GROWTH: ${{ inputs.max-growth }}
+        INPUT_COUNT_MODE: ${{ inputs.count-mode }}
       run: |
         set -euo pipefail
         ARGS=(--sizes)
@@ -60,5 +75,14 @@ runs:
         fi
         if [ -n "$INPUT_HARD_LIMIT" ]; then
           ARGS+=(--hard-limit "$INPUT_HARD_LIMIT")
+        fi
+        if [ -n "$INPUT_BASE_REF" ]; then
+          ARGS+=(--base "$INPUT_BASE_REF")
+        fi
+        if [ -n "$INPUT_MAX_GROWTH" ]; then
+          ARGS+=(--max-growth "$INPUT_MAX_GROWTH")
+        fi
+        if [ -n "$INPUT_COUNT_MODE" ]; then
+          ARGS+=(--count-mode "$INPUT_COUNT_MODE")
         fi
         node "${ACTION_PATH}/../../../bin/padgett-check.mjs" "${ARGS[@]}"

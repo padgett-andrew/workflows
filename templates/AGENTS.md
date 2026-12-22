@@ -4,7 +4,8 @@
 
 ## 1. Architecture & Boundaries
 - See `ARCHITECTURE.md` for layer boundaries, data flow, and decision records (`docs/adr/`).
-- Keep source modules under `400` lines (`500`-line hard ceiling enforced by `padgett-check --sizes`).
+- Optimize for low branching complexity and cohesive module boundaries rather than blind file-line shaving: prefer creating a focused new module over appending large blocks (`> 100` logical lines) onto already-large files (`padgett-check --sizes` counts logical non-blank/non-comment lines, excludes Rust `#[cfg(test)]`, warns at `400`, caps at `750`, or `600` / `1000` for `.rs`).
+- Never split arbitrarily into grab-bag `*-helpers` files or strip comments/validation just to duck a line limit; document genuinely large declarative files (schemas, catalogs) with `permanent: true` + `reason` in `standards.json`.
 - Separate pure domain computation from I/O, HTTP/RPC adapters, and external provider clients.
 - Never duplicate shared lint, TypeScript, or design tokens locally — extend `@apadgett/standards` and `@apadgett/design`.
 

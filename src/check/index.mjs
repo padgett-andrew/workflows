@@ -5,6 +5,7 @@ import { checkDocs } from "./docs.mjs";
 import { createIssue, formatGithubAnnotation, formatIssue, summarizeResults } from "./format.mjs";
 import { checkHygiene } from "./hygiene.mjs";
 import { checkMigrations, maskSqlCommentsAndStrings } from "./migrations.mjs";
+import { countLogicalLines, measureFileLines, stripRustInlineTests } from "./size-metrics.mjs";
 import { checkSizes, countLines, parsePositiveInt } from "./sizes.mjs";
 import { checkWorkflows } from "./workflows.mjs";
 
@@ -16,6 +17,7 @@ export function runChecks({
   overrides = {},
   now = new Date(),
   strict = false,
+  env = process.env,
 } = {}) {
   const absCwd = path.resolve(cwd);
   if (!fs.existsSync(absCwd) || !fs.statSync(absCwd).isDirectory()) {
@@ -51,7 +53,14 @@ export function runChecks({
 
   for (const name of requested) {
     if (name === "sizes") {
-      results.push(checkSizes(absCwd, config.sizes, { now, explicitRoots: explicit.roots }));
+      results.push(
+        checkSizes(absCwd, config.sizes, {
+          now,
+          explicitRoots: explicit.roots,
+          cliLimits: explicit.cliLimits,
+          env,
+        })
+      );
     } else if (name === "hygiene") {
       results.push(checkHygiene(absCwd, config.hygiene, { explicit }));
     } else if (name === "docs") {
@@ -79,14 +88,17 @@ export {
   checkSizes,
   checkWorkflows,
   countLines,
+  countLogicalLines,
   createIssue,
   DEFAULT_CONFIG,
   formatGithubAnnotation,
   formatIssue,
   loadConfig,
   maskSqlCommentsAndStrings,
+  measureFileLines,
   mergeConfig,
   parsePositiveInt,
+  stripRustInlineTests,
   summarizeResults,
   validateConfig,
 };
