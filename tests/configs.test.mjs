@@ -48,7 +48,7 @@ describe("shared config presets & package manifest", () => {
     );
     const nodeVersion = fs.readFileSync(path.join(REPO_ROOT, ".node-version"), "utf8").trim();
 
-    assert.equal(pkg.version, "2.3.0");
+    assert.equal(pkg.version, "2.4.0");
     assert.ok(pkg.files.includes("skills"), "package.json#files must include skills");
     assert.equal(portfolio.expectedStandardsTag, `v${pkg.version}`);
     assert.equal(portfolio.expectedNodeMajor, nodeVersion);

@@ -74,6 +74,7 @@ describe("GitHub Actions workflows & composite actions invariants", () => {
 
     const wfNames = workflowFiles.map((f) => path.basename(f));
     for (const expected of [
+      "agent-router.yml",
       "agent-solve.yml",
       "ai-eval.yml",
       "browser-verify.yml",
@@ -88,6 +89,7 @@ describe("GitHub Actions workflows & composite actions invariants", () => {
       "portfolio-audit.yml",
       "portfolio-health.yml",
       "portfolio-propagate.yml",
+      "pr-autofix.yml",
       "project-sync.yml",
       "python-verify.yml",
     ]) {
@@ -130,6 +132,7 @@ describe("GitHub Actions workflows & composite actions invariants", () => {
     }
 
     for (const name of [
+      "agent-router.yml",
       "agent-solve.yml",
       "ai-eval.yml",
       "browser-verify.yml",
@@ -143,6 +146,7 @@ describe("GitHub Actions workflows & composite actions invariants", () => {
       "portfolio-audit.yml",
       "portfolio-health.yml",
       "portfolio-propagate.yml",
+      "pr-autofix.yml",
       "project-sync.yml",
       "python-verify.yml",
     ]) {
