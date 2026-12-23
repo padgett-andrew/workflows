@@ -1,0 +1,140 @@
+name: Portfolio Fleet Propagation
+
+on:
+  schedule:
+    # Weekly on Monday at 15:00 UTC (30 minutes after portfolio-audit.yml)
+    - cron: "0 15 * * 1"
+  repository_dispatch:
+    types:
+      - platform-release
+  workflow_dispatch:
+    inputs:
+      target-repo:
+        description: Optional single repository name to propagate (leave blank for all drifted repos)
+        type: string
+        required: false
+        default: ""
+      package-filter:
+        description: Optional filter (standards, design, decision-engine, or node)
+        type: string
+        required: false
+        default: ""
+      provider:
+        description: Headless agent fallback provider when deterministic verify fails
+        type: choice
+        required: false
+        default: auto
+        options:
+          - auto
+          - claude
+          - codex
+          - gemini
+      allow-automerge:
+        description: Enable auto-merge on clean deterministic upgrade PRs (never on agent-fallback PRs)
+        type: boolean
+        required: false
+        default: false
+      dry-run:
+        description: Plan upgrades without cloning, pushing, or opening PRs
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: portfolio-propagate-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  propagate:
+    name: Propagate Portfolio Standards Upgrades
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout workflows repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+
+      - name: Run hybrid fleet propagation
+        env:
+          GH_TOKEN: ${{ secrets.PORTFOLIO_AUTOMATION_TOKEN }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TARGET_REPO: ${{ inputs.target-repo }}
+          INPUT_PACKAGE_FILTER: ${{ inputs.package-filter }}
+          INPUT_PROVIDER: ${{ inputs.provider }}
+          INPUT_ALLOW_AUTOMERGE: ${{ inputs.allow-automerge }}
+          INPUT_DRY_RUN: ${{ inputs.dry-run }}
+          DISPATCH_TARGET_REPO: ${{ github.event.client_payload.target_repo }}
+          DISPATCH_PACKAGE_FILTER: ${{ github.event.client_payload.package }}
+          DISPATCH_PROVIDER: ${{ github.event.client_payload.provider }}
+          DISPATCH_ALLOW_AUTOMERGE: ${{ github.event.client_payload.allow_automerge }}
+          DISPATCH_DRY_RUN: ${{ github.event.client_payload.dry_run }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "::notice::PORTFOLIO_AUTOMATION_TOKEN is not configured; skipping portfolio fleet propagation."
+            exit 0
+          fi
+
+          TARGET_REPO="${INPUT_TARGET_REPO:-${DISPATCH_TARGET_REPO:-}}"
+          PACKAGE_FILTER="${INPUT_PACKAGE_FILTER:-${DISPATCH_PACKAGE_FILTER:-}}"
+          PROVIDER="${INPUT_PROVIDER:-${DISPATCH_PROVIDER:-auto}}"
+          ALLOW_AUTOMERGE="${INPUT_ALLOW_AUTOMERGE:-${DISPATCH_ALLOW_AUTOMERGE:-false}}"
+          DRY_RUN="${INPUT_DRY_RUN:-${DISPATCH_DRY_RUN:-false}}"
+
+          if [ -n "$PACKAGE_FILTER" ]; then
+            case "$PACKAGE_FILTER" in
+              standards|design|decision-engine|node) ;;
+              *)
+                echo "::error::Invalid package-filter '$PACKAGE_FILTER'. Expected standards, design, decision-engine, or node."
+                exit 1
+                ;;
+            esac
+          fi
+
+          case "$PROVIDER" in
+            auto|claude|codex|gemini) ;;
+            *)
+              echo "::error::Invalid provider '$PROVIDER'. Expected auto, claude, codex, or gemini."
+              exit 1
+              ;;
+          esac
+
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          gh auth setup-git
+
+          ARGS=(scripts/portfolio-propagate.mjs configs/portfolio.json --provider "$PROVIDER")
+          if [ -n "$TARGET_REPO" ]; then
+            ARGS+=(--repo "$TARGET_REPO")
+          fi
+          if [ -n "$PACKAGE_FILTER" ]; then
+            ARGS+=(--package "$PACKAGE_FILTER")
+          fi
+          if [ "$ALLOW_AUTOMERGE" = "true" ]; then
+            ARGS+=(--allow-automerge)
+          fi
+          if [ "$DRY_RUN" = "true" ]; then
+            ARGS+=(--dry-run)
+          fi
+
+          OUT_FILE="${RUNNER_TEMP}/fleet-propagate-results.json"
+          node "${ARGS[@]}" | tee "$OUT_FILE"
+
+          {
+            echo "## Portfolio Fleet Propagation (${EVENT_NAME})"
+            echo ""
+            echo '```json'
+            cat "$OUT_FILE"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,325 @@
+name: Headless Agent Solve Core
+description: Provider-agnostic headless coding agent runner with actor gate, verify-and-repair loop, scope enforcement, and PR publishing
+
+inputs:
+  issue-number:
+    description: GitHub issue number to solve
+    required: true
+  provider:
+    description: Agent provider (auto, claude, codex, gemini)
+    required: false
+    default: "auto"
+  model:
+    description: Optional model override passed to the selected provider CLI
+    required: false
+    default: ""
+  stack:
+    description: Repository toolchain stack (node, go, python, go-node, python-node, hybrid, ops)
+    required: false
+    default: "node"
+  verify-command:
+    description: Verification command executed after each agent turn
+    required: false
+    default: "npm run verify"
+  install-command:
+    description: Dependency installation command run before invoking the agent
+    required: false
+    default: "npm ci"
+  working-directory:
+    description: Working directory for install and verify commands relative to repo root
+    required: false
+    default: "."
+  allow-automerge:
+    description: Allow auto-merge for eligible low-risk issues when zero sensitive paths are touched
+    required: false
+    default: "false"
+  max-turns:
+    description: Maximum turns per provider execution
+    required: false
+    default: "25"
+  max-verify-retries:
+    description: Maximum repair retries when verification fails
+    required: false
+    default: "2"
+  allowed-actors:
+    description: Comma-separated GitHub usernames permitted to trigger autonomous agent runs
+    required: false
+    default: "padgett-andrew"
+  project-number:
+    description: Optional GitHub Projects v2 number for status column sync
+    required: false
+    default: ""
+  gh-token:
+    description: GitHub token with contents, issues, and pull-requests write access
+    required: true
+  anthropic-api-key:
+    description: Optional Anthropic API key for Claude Code CLI
+    required: false
+    default: ""
+  gemini-api-key:
+    description: Optional Google Gemini API key for Gemini CLI
+    required: false
+    default: ""
+  openai-api-key:
+    description: Optional OpenAI API key for Codex CLI
+    required: false
+    default: ""
+
+outputs:
+  pr-url:
+    description: URL of the created or updated pull request (empty if blocked)
+    value: ${{ steps.publish.outputs.pr_url }}
+  branch:
+    description: Git branch created for the issue
+    value: ${{ steps.prepare.outputs.branch }}
+  automerge-safe:
+    description: Whether the PR met all low-risk auto-merge safety criteria
+    value: ${{ steps.publish.outputs.automerge_safe }}
+  provider:
+    description: Resolved headless agent provider name
+    value: ${{ steps.publish.outputs.provider }}
+
+runs:
+  using: composite
+  steps:
+    - name: Enforce allowed actor gate
+      shell: bash
+      env:
+        ACTOR: ${{ github.actor }}
+        ALLOWED_ACTORS: ${{ inputs.allowed-actors }}
+      run: |
+        set -euo pipefail
+        AUTHORIZED="false"
+        IFS=',' read -r -a ACTOR_LIST <<< "$ALLOWED_ACTORS"
+        for raw_actor in "${ACTOR_LIST[@]}"; do
+          trimmed="$(printf '%s' "$raw_actor" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+          if [ -n "$trimmed" ] && [ "$ACTOR" = "$trimmed" ]; then
+            AUTHORIZED="true"
+            break
+          fi
+        done
+        if [ "$AUTHORIZED" != "true" ]; then
+          echo "::error title=Actor Gate Rejected::Actor '${ACTOR}' is not listed in allowed-actors."
+          exit 1
+        fi
+
+    - name: Checkout repository
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        token: ${{ inputs.gh-token }}
+        fetch-depth: 0
+
+    - name: Setup Node.js
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: "24"
+
+    - name: Setup Go
+      if: inputs.stack == 'go' || inputs.stack == 'go-node' || inputs.stack == 'hybrid'
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version: "stable"
+
+    - name: Setup uv and Python
+      if: inputs.stack == 'python' || inputs.stack == 'python-node' || inputs.stack == 'hybrid'
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        python-version: "3.12"
+        enable-cache: true
+
+    - name: Install repository dependencies
+      if: inputs.install-command != ''
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        CMD: ${{ inputs.install-command }}
+      run: bash -euo pipefail -c "$CMD"
+
+    - name: Fetch issue, prepare branch, and transition labels to agent-in-progress
+      id: prepare
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.gh-token }}
+        ISSUE_NUMBER: ${{ inputs.issue-number }}
+        ACTION_PATH: ${{ github.action_path }}
+        PROJECT_NUMBER: ${{ inputs.project-number }}
+        PROJECT_OWNER: ${{ github.repository_owner }}
+        ISSUE_JSON_PATH: ${{ runner.temp }}/agent-issue.json
+      run: |
+        set -euo pipefail
+        gh issue view "$ISSUE_NUMBER" --json number,title,body,labels,url > "$ISSUE_JSON_PATH"
+
+        BRANCH="$(node --input-type=module -e '
+          import crypto from "node:crypto";
+          import fs from "node:fs";
+          import path from "node:path";
+          import { pathToFileURL } from "node:url";
+          const builderPath = path.resolve(process.env.ACTION_PATH, "../../../scripts/agent-prompt-builder.mjs");
+          const { slugifyTitle } = await import(pathToFileURL(builderPath).href);
+          const issue = JSON.parse(fs.readFileSync(process.env.ISSUE_JSON_PATH, "utf8"));
+          const branch = `agent/issue-${issue.number}-${slugifyTitle(issue.title)}`;
+          const out = process.env.GITHUB_OUTPUT;
+          const writeOut = (k, v) => {
+            const delim = `EOF_${crypto.randomBytes(16).toString("hex")}`;
+            fs.appendFileSync(out, `${k}<<${delim}\n${v}\n${delim}\n`);
+          };
+          writeOut("branch", branch);
+          writeOut("issue_title", String(issue.title ?? ""));
+          process.stdout.write(branch);
+        ')"
+
+        git config user.name "padgett-agent[bot]"
+        git config user.email "padgett-agent[bot]@users.noreply.github.com"
+        if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null 2>&1; then
+          git fetch origin "$BRANCH"
+          git checkout -B "$BRANCH" "origin/${BRANCH}"
+        else
+          git checkout -B "$BRANCH"
+        fi
+
+        gh issue edit "$ISSUE_NUMBER" --remove-label "ready-for-agent" >/dev/null 2>&1 || true
+        gh issue edit "$ISSUE_NUMBER" --remove-label "agent-blocked" >/dev/null 2>&1 || true
+        gh issue edit "$ISSUE_NUMBER" --add-label "agent-in-progress" >/dev/null 2>&1 || true
+
+        SYNC_SCRIPT="${ACTION_PATH}/../../../scripts/sync-project-status.mjs"
+        if [ -n "$PROJECT_NUMBER" ] && [ -f "$SYNC_SCRIPT" ]; then
+          PROJECT_OWNER="$PROJECT_OWNER" \
+            PROJECT_NUMBER="$PROJECT_NUMBER" \
+            TARGET_REPO="$GITHUB_REPOSITORY" \
+            ITEM_NUMBER="$ISSUE_NUMBER" \
+            ITEM_KIND="issue" \
+            TARGET_STATUS="In Progress" \
+            node "$SYNC_SCRIPT" || echo "::warning::Project status sync (In Progress) failed"
+        fi
+
+    - name: Run headless coding agent and verification loop
+      id: agent
+      continue-on-error: true
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        ISSUE_JSON_PATH: ${{ runner.temp }}/agent-issue.json
+        RESULT_PATH: ${{ runner.temp }}/agent-result.json
+        PR_BODY_PATH: ${{ runner.temp }}/agent-pr-body.md
+        TOOLS_DIR: ${{ runner.temp }}/agent-tools
+        AGENT_PROVIDER: ${{ inputs.provider }}
+        AGENT_MODEL: ${{ inputs.model }}
+        AGENT_MAX_TURNS: ${{ inputs.max-turns }}
+        VERIFY_COMMAND: ${{ inputs.verify-command }}
+        MAX_VERIFY_RETRIES: ${{ inputs.max-verify-retries }}
+        ALLOW_AUTOMERGE: ${{ inputs.allow-automerge }}
+        WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        BRANCH_NAME: ${{ steps.prepare.outputs.branch }}
+        ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
+        GEMINI_API_KEY: ${{ inputs.gemini-api-key }}
+        OPENAI_API_KEY: ${{ inputs.openai-api-key }}
+      run: |
+        set -euo pipefail
+        node "${ACTION_PATH}/../../../scripts/run-headless-agent.mjs"
+
+    - name: Publish pull request or mark issue blocked
+      id: publish
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.gh-token }}
+        ISSUE_NUMBER: ${{ inputs.issue-number }}
+        ISSUE_TITLE: ${{ steps.prepare.outputs.issue_title }}
+        BRANCH_NAME: ${{ steps.prepare.outputs.branch }}
+        ALLOW_AUTOMERGE: ${{ inputs.allow-automerge }}
+        PROJECT_NUMBER: ${{ inputs.project-number }}
+        PROJECT_OWNER: ${{ github.repository_owner }}
+        ACTION_PATH: ${{ github.action_path }}
+        RESULT_PATH: ${{ runner.temp }}/agent-result.json
+        PR_BODY_PATH: ${{ runner.temp }}/agent-pr-body.md
+        BLOCKED_BODY_PATH: ${{ runner.temp }}/agent-blocked.md
+        AGENT_OUTCOME: ${{ steps.agent.outcome }}
+      run: |
+        set -euo pipefail
+        STATUS_SUMMARY="$(node -e '
+          const crypto = require("node:crypto");
+          const fs = require("node:fs");
+          let res = { ok: false, reason: "agent_crash", provider: "", automergeSafe: false, forbiddenViolations: [], verifyOutputTail: "", error: "" };
+          if (fs.existsSync(process.env.RESULT_PATH)) {
+            res = { ...res, ...JSON.parse(fs.readFileSync(process.env.RESULT_PATH, "utf8")) };
+          }
+          const ok = process.env.AGENT_OUTCOME === "success" && res.ok === true;
+          const out = process.env.GITHUB_OUTPUT;
+          const writeOut = (k, v) => {
+            const delim = `EOF_${crypto.randomBytes(16).toString("hex")}`;
+            fs.appendFileSync(out, `${k}<<${delim}\n${v}\n${delim}\n`);
+          };
+          writeOut("provider", String(res.provider ?? ""));
+          writeOut("automerge_safe", res.automergeSafe === true ? "true" : "false");
+          if (!ok) {
+            const lines = [
+              `Autonomous agent run blocked (\`${res.reason || "error"}\`).`,
+              res.error ? `\n**Error:** ${res.error}` : "",
+              res.forbiddenViolations?.length
+                ? `\n**Out-of-scope paths modified (blocked fail-closed):**\n${res.forbiddenViolations.map((f) => `- \`${f}\``).join("\n")}`
+                : "",
+              res.verifyOutputTail
+                ? `\n<details><summary>Verification output tail</summary>\n\n\`\`\`text\n${res.verifyOutputTail}\n\`\`\`\n</details>`
+                : "",
+            ].filter(Boolean);
+            fs.writeFileSync(process.env.BLOCKED_BODY_PATH, `${lines.join("\n")}\n`, "utf8");
+          }
+          process.stdout.write(JSON.stringify({ ok, automergeSafe: res.automergeSafe === true }));
+        ')"
+
+        RUN_OK="$(printf '%s' "$STATUS_SUMMARY" | jq -r '.ok')"
+        AUTOMERGE_SAFE="$(printf '%s' "$STATUS_SUMMARY" | jq -r '.automergeSafe')"
+
+        if [ "$RUN_OK" != "true" ]; then
+          gh issue edit "$ISSUE_NUMBER" --remove-label "agent-in-progress" >/dev/null 2>&1 || true
+          gh issue edit "$ISSUE_NUMBER" --add-label "agent-blocked" >/dev/null 2>&1 || true
+          gh issue comment "$ISSUE_NUMBER" --body-file "$BLOCKED_BODY_PATH" >/dev/null 2>&1 || true
+          {
+            echo "pr_url="
+          } >> "$GITHUB_OUTPUT"
+          echo "::error title=Agent Solve Blocked::Issue #${ISSUE_NUMBER} could not be solved cleanly."
+          exit 1
+        fi
+
+        git add -A
+        if ! git diff --cached --quiet; then
+          git commit -m "feat(agent): resolve #${ISSUE_NUMBER}"
+        fi
+        git push --force-with-lease -u origin "$BRANCH_NAME"
+
+        EXISTING_PR="$(gh pr list --head "$BRANCH_NAME" --state open --json url --jq '.[0].url // ""')"
+        if [ -n "$EXISTING_PR" ]; then
+          gh pr edit "$EXISTING_PR" --body-file "$PR_BODY_PATH" >/dev/null
+          PR_URL="$EXISTING_PR"
+        else
+          PR_URL="$(gh pr create \
+            --head "$BRANCH_NAME" \
+            --title "Agent: #${ISSUE_NUMBER} ${ISSUE_TITLE}" \
+            --body-file "$PR_BODY_PATH")"
+        fi
+
+        gh issue edit "$ISSUE_NUMBER" --remove-label "agent-in-progress" >/dev/null 2>&1 || true
+        gh issue edit "$ISSUE_NUMBER" --add-label "agent-review" >/dev/null 2>&1 || true
+        gh pr edit "$PR_URL" --add-label "agent-review" >/dev/null 2>&1 || true
+
+        if [ "$ALLOW_AUTOMERGE" = "true" ] && [ "$AUTOMERGE_SAFE" = "true" ]; then
+          gh pr edit "$PR_URL" --add-label "agent-automerge" >/dev/null 2>&1 || true
+          gh pr merge --auto --squash "$PR_URL" || echo "::warning::Unable to enable auto-merge on ${PR_URL}"
+        fi
+
+        SYNC_SCRIPT="${ACTION_PATH}/../../../scripts/sync-project-status.mjs"
+        if [ -n "$PROJECT_NUMBER" ] && [ -f "$SYNC_SCRIPT" ]; then
+          PROJECT_OWNER="$PROJECT_OWNER" \
+            PROJECT_NUMBER="$PROJECT_NUMBER" \
+            TARGET_REPO="$GITHUB_REPOSITORY" \
+            ITEM_NUMBER="$ISSUE_NUMBER" \
+            ITEM_KIND="issue" \
+            TARGET_STATUS="In Review" \
+            node "$SYNC_SCRIPT" || echo "::warning::Project status sync (In Review) failed"
+        fi
+
+        PR_URL="$PR_URL" node -e '
+          const crypto = require("node:crypto");
+          const fs = require("node:fs");
+          const delim = `EOF_${crypto.randomBytes(16).toString("hex")}`;
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `pr_url<<${delim}\n${process.env.PR_URL}\n${delim}\n`);
+        '

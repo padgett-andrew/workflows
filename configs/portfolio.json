@@ -2,8 +2,9 @@
   "owner": "padgett-andrew",
   "expectedNodeMajor": "24",
   "expectedWorkflowsRef": "v2",
-  "expectedStandardsTag": "v2.2.1",
+  "expectedStandardsTag": "v2.3.0",
   "expectedDesignTag": "v1.7.0",
+  "expectedDecisionEngineTag": "engine-v1.1.0",
   "repos": [
     {
       "name": "workflows",
@@ -12,8 +13,10 @@
       "usesNode": true,
       "usesDesign": false,
       "usesStandards": false,
+      "usesDecisionEngine": false,
       "usesWorkflows": false,
-      "packageDirs": ["."]
+      "packageDirs": ["."],
+      "verifyCommand": "npm run verify"
     },
     {
       "name": "padgett-design",
@@ -22,8 +25,10 @@
       "usesNode": true,
       "usesDesign": false,
       "usesStandards": true,
+      "usesDecisionEngine": false,
       "usesWorkflows": true,
-      "packageDirs": ["."]
+      "packageDirs": ["."],
+      "verifyCommand": "npm run verify"
     },
     {
       "name": "apadgett-com",
@@ -32,8 +37,10 @@
       "usesNode": true,
       "usesDesign": true,
       "usesStandards": true,
+      "usesDecisionEngine": true,
       "usesWorkflows": true,
       "packageDirs": ["."],
+      "verifyCommand": "npm run verify",
       "health": {
         "url": "https://apadgett.com/"
       }
@@ -45,8 +52,10 @@
       "usesNode": true,
       "usesDesign": true,
       "usesStandards": true,
+      "usesDecisionEngine": true,
       "usesWorkflows": true,
       "packageDirs": ["."],
+      "verifyCommand": "npm run verify",
       "health": {
         "url": "https://finance.apadgett.com/health?db=1",
         "expectedJsonField": "status",
@@ -60,8 +69,10 @@
       "usesNode": true,
       "usesDesign": true,
       "usesStandards": true,
+      "usesDecisionEngine": false,
       "usesWorkflows": true,
       "packageDirs": ["."],
+      "verifyCommand": "npm run verify",
       "health": {
         "url": "https://weather.apadgett.com/api/health",
         "expectedJsonField": "status",
@@ -75,8 +86,10 @@
       "usesNode": true,
       "usesDesign": true,
       "usesStandards": true,
+      "usesDecisionEngine": false,
       "usesWorkflows": true,
       "packageDirs": ["frontend"],
+      "verifyCommand": "make verify",
       "health": [
         {
           "name": "macros-web",
@@ -97,8 +110,10 @@
       "usesNode": true,
       "usesDesign": true,
       "usesStandards": true,
+      "usesDecisionEngine": false,
       "usesWorkflows": true,
       "packageDirs": ["."],
+      "verifyCommand": "npm run verify",
       "health": {
         "url": "https://kantorei.net/api/health",
         "expectedJsonField": "status",
@@ -112,8 +127,10 @@
       "usesNode": false,
       "usesDesign": false,
       "usesStandards": false,
+      "usesDecisionEngine": false,
       "usesWorkflows": true,
-      "packageDirs": []
+      "packageDirs": [],
+      "verifyCommand": "make verify"
     },
     {
       "name": "padgett-server",
@@ -122,8 +139,10 @@
       "usesNode": true,
       "usesDesign": true,
       "usesStandards": true,
+      "usesDecisionEngine": false,
       "usesWorkflows": true,
-      "packageDirs": ["stacks/padgett-home"]
+      "packageDirs": ["stacks/padgett-home"],
+      "verifyCommand": "make verify"
     },
     {
       "name": "homelab-ops",
@@ -132,8 +151,10 @@
       "usesNode": false,
       "usesDesign": false,
       "usesStandards": false,
+      "usesDecisionEngine": false,
       "usesWorkflows": true,
-      "packageDirs": []
+      "packageDirs": [],
+      "verifyCommand": "make verify"
     }
   ]
 }

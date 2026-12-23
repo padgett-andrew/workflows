@@ -1,0 +1,225 @@
+name: AI Eval
+
+on:
+  workflow_call:
+    inputs:
+      mode:
+        description: Evaluation mode (offline or live-canary)
+        type: string
+        required: false
+        default: "offline"
+      eval-command:
+        description: Command that runs the AI evaluation suite (executed with AI_EVAL_MODE set)
+        type: string
+        required: false
+        default: "npm run eval:ai"
+      stack:
+        description: Runtime toolchain stack (node, go, or python)
+        type: string
+        required: false
+        default: "node"
+      working-directory:
+        description: Working directory for install and eval commands (relative to repo root)
+        type: string
+        required: false
+        default: "."
+      install-command:
+        description: Dependency installation command (empty string to skip)
+        type: string
+        required: false
+        default: "npm ci"
+      node-version-file:
+        description: Path to Node version file relative to repo root (used when stack is node)
+        type: string
+        required: false
+        default: ".node-version"
+      open-issue-on-fail:
+        description: Upsert or auto-close a sticky GitHub issue on live-canary eval failure/recovery
+        type: boolean
+        required: false
+        default: false
+      issue-title:
+        description: Title of the sticky regression issue managed when open-issue-on-fail is true
+        type: string
+        required: false
+        default: "AI Eval Canary Regression"
+      timeout-minutes:
+        description: Job timeout in minutes
+        type: number
+        required: false
+        default: 15
+    secrets:
+      GEMINI_API_KEY:
+        description: Optional Google Gemini API key for live-canary evaluations
+        required: false
+      ANTHROPIC_API_KEY:
+        description: Optional Anthropic API key for live-canary evaluations
+        required: false
+      OPENAI_API_KEY:
+        description: Optional OpenAI API key for live-canary evaluations
+        required: false
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  eval:
+    name: AI Eval (${{ inputs.mode }} / ${{ inputs.stack }})
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    concurrency:
+      group: ai-eval-${{ github.repository }}-${{ inputs.mode }}-${{ inputs.working-directory }}-${{ github.ref }}
+      cancel-in-progress: ${{ inputs.mode == 'offline' }}
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - name: Validate inputs and check live-canary credentials
+        id: gate
+        working-directory: .
+        env:
+          EVAL_MODE: ${{ inputs.mode }}
+          EVAL_STACK: ${{ inputs.stack }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          set -euo pipefail
+          case "$EVAL_MODE" in
+            offline|live-canary) ;;
+            *)
+              echo "::error::Invalid AI eval mode '${EVAL_MODE}'. Expected 'offline' or 'live-canary'."
+              exit 1
+              ;;
+          esac
+
+          case "$EVAL_STACK" in
+            node|go|python) ;;
+            *)
+              echo "::error::Invalid AI eval stack '${EVAL_STACK}'. Expected 'node', 'go', or 'python'."
+              exit 1
+              ;;
+          esac
+
+          if [ "$EVAL_MODE" = "live-canary" ] && [ -z "$GEMINI_API_KEY" ] && [ -z "$ANTHROPIC_API_KEY" ] && [ -z "$OPENAI_API_KEY" ]; then
+            echo "::notice::No AI provider API key (GEMINI_API_KEY, ANTHROPIC_API_KEY, or OPENAI_API_KEY) is configured; skipping live-canary eval."
+            {
+              echo "## AI Eval (live-canary)"
+              echo ""
+              echo "Skipped: no provider API key secret is configured."
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "should_run=true" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout repository
+        if: steps.gate.outputs.should_run == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        if: steps.gate.outputs.should_run == 'true' && inputs.stack == 'node'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: ${{ inputs.node-version-file }}
+          cache: npm
+          cache-dependency-path: ${{ inputs.working-directory == '.' && 'package-lock.json' || format('{0}/package-lock.json', inputs.working-directory) }}
+
+      - name: Setup Go
+        if: steps.gate.outputs.should_run == 'true' && inputs.stack == 'go'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: ${{ inputs.working-directory == '.' && 'go.mod' || format('{0}/go.mod', inputs.working-directory) }}
+          cache-dependency-path: ${{ inputs.working-directory == '.' && 'go.sum' || format('{0}/go.sum', inputs.working-directory) }}
+
+      - name: Setup uv and Python
+        if: steps.gate.outputs.should_run == 'true' && inputs.stack == 'python'
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: ${{ inputs.working-directory == '.' && '**/uv.lock' || format('{0}/uv.lock', inputs.working-directory) }}
+
+      - name: Install dependencies
+        if: steps.gate.outputs.should_run == 'true' && inputs.install-command != ''
+        env:
+          EVAL_STACK: ${{ inputs.stack }}
+          INSTALL_COMMAND: ${{ inputs.install-command }}
+        run: |
+          set -euo pipefail
+          if [ "$EVAL_STACK" != "node" ] && [ "$INSTALL_COMMAND" = "npm ci" ] && [ ! -f "package.json" ]; then
+            echo "::notice::Skipping default 'npm ci' for stack '${EVAL_STACK}' (no package.json in working directory)."
+            exit 0
+          fi
+          bash -euo pipefail -c "$INSTALL_COMMAND"
+
+      - name: Run AI evaluation
+        id: eval
+        if: steps.gate.outputs.should_run == 'true'
+        env:
+          AI_EVAL_MODE: ${{ inputs.mode }}
+          EVAL_COMMAND: ${{ inputs.eval-command }}
+          EVAL_LOG_FILE: ${{ runner.temp }}/ai-eval-output.log
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          set -uo pipefail
+          set +e
+          bash -euo pipefail -c "$EVAL_COMMAND" >"$EVAL_LOG_FILE" 2>&1
+          EXIT_CODE=$?
+          set -e
+
+          cat "$EVAL_LOG_FILE"
+
+          {
+            echo "## AI Eval (${AI_EVAL_MODE})"
+            echo ""
+            printf -- "- **Command:** \`%s\`\n" "$EVAL_COMMAND"
+            printf -- "- **Exit code:** %s\n" "$EXIT_CODE"
+            echo ""
+            echo "<details><summary>Eval output (last 120 lines)</summary>"
+            echo ""
+            echo "~~~text"
+            tail -n 120 "$EVAL_LOG_FILE"
+            echo "~~~"
+            echo "</details>"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$EXIT_CODE" -eq 0 ]; then
+            echo "passed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "passed=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "exit_code=${EXIT_CODE}" >> "$GITHUB_OUTPUT"
+
+          exit "$EXIT_CODE"
+
+      - name: Sync sticky regression issue
+        if: always() && steps.gate.outputs.should_run == 'true' && inputs.mode == 'live-canary' && inputs.open-issue-on-fail && steps.eval.outputs.passed != ''
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_TITLE: ${{ inputs.issue-title }}
+          EVAL_PASSED: ${{ steps.eval.outputs.passed }}
+          EVAL_EXIT_CODE: ${{ steps.eval.outputs.exit_code }}
+          EVAL_COMMAND: ${{ inputs.eval-command }}
+          EVAL_LOG_FILE: ${{ runner.temp }}/ai-eval-output.log
+        run: |
+          set -euo pipefail
+          ISSUES_JSON="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "$ISSUE_TITLE in:title" --json number,title)"
+          EXISTING_NUM="$(printf '%s' "$ISSUES_JSON" | jq -r --arg title "$ISSUE_TITLE" '.[] | select(.title == $title) | .number' | head -n1)"
+          RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+
+          if [ "$EVAL_PASSED" = "false" ]; then
+            TAIL_OUTPUT="$(tail -n 80 "$EVAL_LOG_FILE" 2>/dev/null || true)"
+            BODY="$(printf "## %s\n\n- **Command:** \`%s\`\n- **Exit code:** %s\n- **Workflow run:** %s\n\n<details><summary>Failure output (last 80 lines)</summary>\n\n~~~text\n%s\n~~~\n</details>\n" "$ISSUE_TITLE" "$EVAL_COMMAND" "$EVAL_EXIT_CODE" "$RUN_URL" "$TAIL_OUTPUT")"
+            if [ -n "$EXISTING_NUM" ]; then
+              gh issue edit "$EXISTING_NUM" --repo "$GITHUB_REPOSITORY" --body "$BODY"
+            else
+              gh issue create --repo "$GITHUB_REPOSITORY" --title "$ISSUE_TITLE" --body "$BODY"
+            fi
+          elif [ "$EVAL_PASSED" = "true" ] && [ -n "$EXISTING_NUM" ]; then
+            gh issue close "$EXISTING_NUM" --repo "$GITHUB_REPOSITORY" --comment "Live-canary AI eval passed again in ${RUN_URL}; auto-closing regression issue."
+          fi

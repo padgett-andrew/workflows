@@ -1,9 +1,8 @@
 #!/usr/bin/env node
 /**
  * Reads configs/portfolio.json and audits cross-repo drift across
- * .node-version, @apadgett/design, @apadgett/standards, and workflows@vX.
- * Also supports `--health-matrix` to emit portfolio health endpoints JSON
- * for portfolio-health.yml.
+ * .node-version, @apadgett/design, @apadgett/standards, @apadgett/decision-engine,
+ * and workflows@vX. Supports `--health-matrix` and `--json`.
  */
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -24,17 +23,19 @@ function classifyGhError(err) {
   return { status: "error", message: combined.trim() };
 }
 
+function ghApi(endpoint, jqExpr) {
+  return execFileSync("gh", ["api", endpoint, "--jq", jqExpr], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  }).trim();
+}
+
 function defaultFetchFile(owner, repo, filePath) {
   try {
-    const out = execFileSync(
-      "gh",
-      ["api", `repos/${owner}/${repo}/contents/${filePath}`, "--jq", ".content"],
-      { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }
-    ).trim();
-    if (!out) return { status: "ok", content: "" };
+    const out = ghApi(`repos/${owner}/${repo}/contents/${filePath}`, ".content");
     return {
       status: "ok",
-      content: Buffer.from(out.replace(/\s+/g, ""), "base64").toString("utf8"),
+      content: out ? Buffer.from(out.replace(/\s+/g, ""), "base64").toString("utf8") : "",
     };
   } catch (err) {
     return classifyGhError(err);
@@ -43,13 +44,8 @@ function defaultFetchFile(owner, repo, filePath) {
 
 function defaultListWorkflowFiles(owner, repo) {
   try {
-    const out = execFileSync(
-      "gh",
-      ["api", `repos/${owner}/${repo}/contents/.github/workflows`, "--jq", ".[].path"],
-      { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }
-    ).trim();
-    const files = out ? out.split("\n").filter((p) => /\.ya?ml$/.test(p)) : [];
-    return { status: "ok", files };
+    const out = ghApi(`repos/${owner}/${repo}/contents/.github/workflows`, ".[].path");
+    return { status: "ok", files: out ? out.split("\n").filter((p) => /\.ya?ml$/.test(p)) : [] };
   } catch (err) {
     return classifyGhError(err);
   }
@@ -57,10 +53,7 @@ function defaultListWorkflowFiles(owner, repo) {
 
 function defaultCheckRepoAccess(owner, repo) {
   try {
-    execFileSync("gh", ["api", `repos/${owner}/${repo}`, "--jq", ".name"], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    ghApi(`repos/${owner}/${repo}`, ".name");
     return { status: "ok" };
   } catch (err) {
     const classified = classifyGhError(err);
@@ -116,18 +109,51 @@ export function extractHealthEndpoints(manifest) {
   return endpoints;
 }
 
+export function buildManifestTargets(manifest) {
+  return {
+    nodeMajor: manifest.expectedNodeMajor,
+    workflowsRef: manifest.expectedWorkflowsRef,
+    standardsTag: manifest.expectedStandardsTag,
+    designTag: manifest.expectedDesignTag,
+    decisionEngineTag: manifest.expectedDecisionEngineTag ?? null,
+  };
+}
+
+export function extractDriftedRepos(manifest, rows) {
+  const repoByName = new Map((manifest.repos ?? []).map((r) => [r.name, r]));
+  const targets = buildManifestTargets(manifest);
+  return rows
+    .filter((row) => row.drifted)
+    .map((row) => {
+      const repo = repoByName.get(row.name) ?? {};
+      return {
+        owner: manifest.owner,
+        name: row.name,
+        tier: row.tier,
+        stack: repo.stack ?? row.stack ?? "unknown",
+        packageDirs: repo.packageDirs ?? row.packageDirs ?? [],
+        verifyCommand: repo.verifyCommand ?? row.verifyCommand ?? "npm run verify",
+        driftReasons: [...(row.driftReasons ?? [])],
+        targets,
+      };
+    });
+}
+
 export function formatAuditMarkdown(manifest, rows) {
+  const engineTarget = manifest.expectedDecisionEngineTag
+    ? ` · \`@apadgett/decision-engine#${manifest.expectedDecisionEngineTag}\``
+    : "";
   const lines = [
     "# Weekly Portfolio Standards Audit",
     "",
-    `Targets: Node \`${manifest.expectedNodeMajor}\` · workflows \`@${manifest.expectedWorkflowsRef}\` · \`@apadgett/standards#${manifest.expectedStandardsTag}\` · \`@apadgett/design#${manifest.expectedDesignTag}\``,
+    `Targets: Node \`${manifest.expectedNodeMajor}\` · workflows \`@${manifest.expectedWorkflowsRef}\` · \`@apadgett/standards#${manifest.expectedStandardsTag}\` · \`@apadgett/design#${manifest.expectedDesignTag}\`${engineTarget}`,
     "",
-    "| Repo | Tier | Node | workflows | @apadgett/standards | @apadgett/design | Status |",
-    "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
+    "| Repo | Tier | Node | workflows | @apadgett/standards | @apadgett/design | @apadgett/decision-engine | Status |",
+    "| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
   ];
   for (const r of rows) {
     lines.push(
-      `| \`${r.name}\` | T${r.tier} | ${r.node} | ${r.workflows} | ${r.standards} | ${r.design} | ${r.status} |`
+      `| \`${r.name}\` | T${r.tier} | ${r.node} | ${r.workflows} | ${r.standards} | ${r.design} | ${r.decisionEngine ?? "n/a"} | ${r.status} |`
     );
   }
   return `${lines.join("\n")}\n`;
@@ -251,57 +277,47 @@ function checkDepDrift(owner, repo, enabled, pkgName, expectedTag, reason, clien
   return tags.map((t) => `\`${t}\``).join(", ");
 }
 
+function skippedRow(repo, status, errored) {
+  const dash = "—";
+  return {
+    name: repo.name,
+    tier: repo.tier,
+    node: dash,
+    workflows: dash,
+    standards: dash,
+    design: dash,
+    decisionEngine: dash,
+    status,
+    driftReasons: [],
+    drifted: false,
+    errored,
+  };
+}
+
 export function auditRepo(manifest, repo, client = DEFAULT_CLIENT) {
   const access = client.checkRepoAccess(manifest.owner, repo.name);
   if (access.status === "inaccessible") {
-    return {
-      name: repo.name,
-      tier: repo.tier,
-      node: "—",
-      workflows: "—",
-      standards: "—",
-      design: "—",
-      status: "skipped (private/no token)",
-      drifted: false,
-      errored: false,
-    };
+    return skippedRow(repo, "skipped (private/no token)", false);
   }
-  if (access.status === "error") {
-    return {
-      name: repo.name,
-      tier: repo.tier,
-      node: "—",
-      workflows: "—",
-      standards: "—",
-      design: "—",
-      status: "api-error",
-      drifted: false,
-      errored: true,
-    };
-  }
+  if (access.status === "error") return skippedRow(repo, "api-error", true);
 
   const driftReasons = [];
   const node = checkNodeDrift(manifest, repo, client, driftReasons);
   const workflows = checkWorkflowDrift(manifest, repo, client, driftReasons);
-  const standards = checkDepDrift(
-    manifest.owner,
-    repo,
+  const check = (on, pkg, tag, key) =>
+    checkDepDrift(manifest.owner, repo, on, pkg, tag, key, client, driftReasons);
+  const standards = check(
     repo.usesStandards,
     "@apadgett/standards",
     manifest.expectedStandardsTag,
-    "standards",
-    client,
-    driftReasons
+    "standards"
   );
-  const design = checkDepDrift(
-    manifest.owner,
-    repo,
-    repo.usesDesign,
-    "@apadgett/design",
-    manifest.expectedDesignTag,
-    "design",
-    client,
-    driftReasons
+  const design = check(repo.usesDesign, "@apadgett/design", manifest.expectedDesignTag, "design");
+  const decisionEngine = check(
+    Boolean(repo.usesDecisionEngine),
+    "@apadgett/decision-engine",
+    manifest.expectedDecisionEngineTag,
+    "decision-engine"
   );
 
   return {
@@ -311,7 +327,9 @@ export function auditRepo(manifest, repo, client = DEFAULT_CLIENT) {
     workflows,
     standards,
     design,
+    decisionEngine,
     status: driftReasons.length === 0 ? "ok" : `drift: ${driftReasons.join(", ")}`,
+    driftReasons,
     drifted: driftReasons.length > 0,
     errored: driftReasons.some((r) => r.includes("api-error")),
   };
@@ -320,6 +338,7 @@ export function auditRepo(manifest, repo, client = DEFAULT_CLIENT) {
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   const args = process.argv.slice(2);
   const healthMatrixMode = args.includes("--health-matrix");
+  const jsonMode = args.includes("--json");
   const manifestArg = args.find((a) => !a.startsWith("-")) || "configs/portfolio.json";
   const manifest = JSON.parse(fs.readFileSync(path.resolve(manifestArg), "utf8"));
 
@@ -329,8 +348,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
   }
 
   const rows = manifest.repos.map((repo) => auditRepo(manifest, repo));
-  const markdown = formatAuditMarkdown(manifest, rows);
+  if (jsonMode) {
+    process.stdout.write(`${JSON.stringify(extractDriftedRepos(manifest, rows), null, 2)}\n`);
+    process.exit(0);
+  }
 
+  const markdown = formatAuditMarkdown(manifest, rows);
   process.stdout.write(markdown);
   if (process.env.GITHUB_STEP_SUMMARY) {
     fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${markdown}\n`);

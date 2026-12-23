@@ -1,11 +1,11 @@
 # Repository Engineering Standards (`AGENTS.md`)
 
-`padgett-andrew/workflows` is the shared control plane for my portfolio: reusable GitHub Actions workflows (`@v2`) plus the zero-dependency `@apadgett/standards` npm package (`github:padgett-andrew/workflows#v2.2.1`).
+`padgett-andrew/workflows` is the shared control plane for my portfolio: reusable GitHub Actions workflows (`@v2`) plus the zero-dependency `@apadgett/standards` npm package (`github:padgett-andrew/workflows#v2.3.0`).
 
 ## 1. Non-Negotiable Invariants
 - **Public Control Plane:** This repo is public so private repos can call workflows and install presets without npm tokens. Never commit secrets, personal PII, or internal LAN hostnames.
 - **SHA-Pinned Actions:** Every third-party `uses:` in `.github/workflows/` and `.github/actions/` must pin a full 40-char commit SHA with a trailing `# vX.Y.Z` comment (enforced by `padgett-check --workflows`).
-- **Zero-Dependency Runtime:** `bin/padgett-check.mjs` and `src/check/` must use Node.js built-ins only (`node:*`) and keep every module `<= 350` lines target / `<= 400` lines hard ceiling (per `standards.json`).
+- **Zero-Dependency Runtime:** `bin/padgett-check.mjs`, `src/check/`, and `scripts/` must use Node.js built-ins only (`node:*`) and keep every module `<= 350` lines target / `<= 400` lines hard ceiling (per `standards.json`).
 - **Backward Compatibility:** Preserve existing `workflow_call` inputs, secrets, and outputs when evolving `@v2`; never break callers silently.
 - **Empirical Verification:** Validate `biome-manifest.json` and `configs/biome.base.json` against real Biome `2.6.11` and lint all workflows with `actionlint` + `shellcheck`.
 
@@ -22,5 +22,6 @@ Which executes `npm run check:standards` (`node bin/padgett-check.mjs --all`) an
 - Architecture & package exports: `ARCHITECTURE.md`
 - Shared presets: `configs/` and `biome-manifest.json`
 - Fitness CLI: `bin/padgett-check.mjs` and `src/check/`
+- Portfolio & automation scripts: `scripts/`
 - Reusable workflows & actions: `.github/workflows/` and `.github/actions/`
-- Governance templates: `templates/`
+- Bundled PM skills & governance templates: `skills/` and `templates/`

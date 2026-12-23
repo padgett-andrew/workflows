@@ -62,6 +62,21 @@ on:
         type: number
         required: false
         default: 15
+      capture-screenshots:
+        description: Capture full-page desktop & mobile screenshots across configured themes when playwright-command is empty
+        type: boolean
+        required: false
+        default: false
+      screenshot-themes:
+        description: Comma-separated themes to capture when capture-screenshots is true (light, dark, or light,dark)
+        type: string
+        required: false
+        default: "light,dark"
+      artifact-name:
+        description: Artifact name for uploaded browser-verify screenshots when capture-screenshots is true
+        type: string
+        required: false
+        default: "browser-verify-screenshots"
 
 permissions:
   contents: read
@@ -89,3 +104,6 @@ jobs:
           working-directory: ${{ inputs.working-directory }}
           node-version: ${{ inputs.node-version }}
           install-command: ${{ inputs.install-command }}
+          capture-screenshots: ${{ inputs.capture-screenshots }}
+          screenshot-themes: ${{ inputs.screenshot-themes }}
+          artifact-name: ${{ inputs.artifact-name }}

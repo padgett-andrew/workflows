@@ -1,0 +1,135 @@
+name: Agent Solve
+
+on:
+  workflow_call:
+    inputs:
+      issue-number:
+        description: GitHub issue number to solve
+        type: number
+        required: true
+      provider:
+        description: Agent provider (auto, claude, codex, gemini)
+        type: string
+        required: false
+        default: "auto"
+      model:
+        description: Optional model override for the selected provider CLI
+        type: string
+        required: false
+        default: ""
+      stack:
+        description: Repository toolchain stack (node, go, python, go-node, python-node, hybrid, ops)
+        type: string
+        required: false
+        default: "node"
+      verify-command:
+        description: Verification command executed after each agent turn
+        type: string
+        required: false
+        default: "npm run verify"
+      install-command:
+        description: Dependency install command run before invoking the agent
+        type: string
+        required: false
+        default: "npm ci"
+      working-directory:
+        description: Working directory for install and verify commands
+        type: string
+        required: false
+        default: "."
+      allow-automerge:
+        description: Allow auto-merge for eligible low-risk issues with zero sensitive path changes
+        type: boolean
+        required: false
+        default: false
+      max-turns:
+        description: Maximum turns per provider execution
+        type: number
+        required: false
+        default: 25
+      max-verify-retries:
+        description: Maximum repair retries when verification fails
+        type: number
+        required: false
+        default: 2
+      allowed-actors:
+        description: Comma-separated GitHub usernames permitted to trigger autonomous agent runs
+        type: string
+        required: false
+        default: "padgett-andrew"
+      project-number:
+        description: Optional GitHub Projects v2 number for status column sync
+        type: string
+        required: false
+        default: ""
+      timeout-minutes:
+        description: Job timeout in minutes
+        type: number
+        required: false
+        default: 30
+    secrets:
+      AGENT_GH_TOKEN:
+        description: Optional scoped PAT or GitHub App token for PR creation and Project v2 sync
+        required: false
+      ANTHROPIC_API_KEY:
+        description: Optional Anthropic API key for Claude Code CLI
+        required: false
+      GEMINI_API_KEY:
+        description: Optional Google Gemini API key for Gemini CLI
+        required: false
+      OPENAI_API_KEY:
+        description: Optional OpenAI API key for Codex CLI
+        required: false
+    outputs:
+      pr-url:
+        description: Created or updated pull request URL
+        value: ${{ jobs.solve.outputs.pr-url }}
+      branch:
+        description: Branch created for the issue
+        value: ${{ jobs.solve.outputs.branch }}
+      automerge-safe:
+        description: Whether the PR met all low-risk auto-merge safety criteria
+        value: ${{ jobs.solve.outputs.automerge-safe }}
+      provider:
+        description: Resolved headless agent provider
+        value: ${{ jobs.solve.outputs.provider }}
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+jobs:
+  solve:
+    name: Agent Solve (#${{ inputs.issue-number }})
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    concurrency:
+      group: agent-solve-${{ github.repository }}-issue-${{ inputs.issue-number }}
+      cancel-in-progress: false
+    outputs:
+      pr-url: ${{ steps.solve.outputs.pr-url }}
+      branch: ${{ steps.solve.outputs.branch }}
+      automerge-safe: ${{ steps.solve.outputs.automerge-safe }}
+      provider: ${{ steps.solve.outputs.provider }}
+    steps:
+      - name: Run headless agent solve workflow
+        id: solve
+        uses: padgett-andrew/workflows/.github/actions/agent-solve-core@v2
+        with:
+          issue-number: ${{ inputs.issue-number }}
+          provider: ${{ inputs.provider }}
+          model: ${{ inputs.model }}
+          stack: ${{ inputs.stack }}
+          verify-command: ${{ inputs.verify-command }}
+          install-command: ${{ inputs.install-command }}
+          working-directory: ${{ inputs.working-directory }}
+          allow-automerge: ${{ inputs.allow-automerge }}
+          max-turns: ${{ inputs.max-turns }}
+          max-verify-retries: ${{ inputs.max-verify-retries }}
+          allowed-actors: ${{ inputs.allowed-actors }}
+          project-number: ${{ inputs.project-number }}
+          gh-token: ${{ secrets.AGENT_GH_TOKEN || github.token }}
+          anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+          gemini-api-key: ${{ secrets.GEMINI_API_KEY }}
+          openai-api-key: ${{ secrets.OPENAI_API_KEY }}

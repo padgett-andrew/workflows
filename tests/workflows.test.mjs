@@ -74,6 +74,8 @@ describe("GitHub Actions workflows & composite actions invariants", () => {
 
     const wfNames = workflowFiles.map((f) => path.basename(f));
     for (const expected of [
+      "agent-solve.yml",
+      "ai-eval.yml",
       "browser-verify.yml",
       "cf-deploy.yml",
       "cf-preview.yml",
@@ -85,6 +87,8 @@ describe("GitHub Actions workflows & composite actions invariants", () => {
       "ops-verify.yml",
       "portfolio-audit.yml",
       "portfolio-health.yml",
+      "portfolio-propagate.yml",
+      "project-sync.yml",
       "python-verify.yml",
     ]) {
       assert.ok(wfNames.includes(expected), `Missing workflow ${expected}`);
@@ -93,6 +97,7 @@ describe("GitHub Actions workflows & composite actions invariants", () => {
     const actionNames = actionFiles.map((f) => path.basename(path.dirname(f)));
     for (const expected of [
       "actionlint-scan",
+      "agent-solve-core",
       "browser-verify-core",
       "cf-preview-core",
       "check-sizes",
@@ -125,6 +130,8 @@ describe("GitHub Actions workflows & composite actions invariants", () => {
     }
 
     for (const name of [
+      "agent-solve.yml",
+      "ai-eval.yml",
       "browser-verify.yml",
       "cf-deploy.yml",
       "cf-preview.yml",
@@ -135,6 +142,8 @@ describe("GitHub Actions workflows & composite actions invariants", () => {
       "ops-verify.yml",
       "portfolio-audit.yml",
       "portfolio-health.yml",
+      "portfolio-propagate.yml",
+      "project-sync.yml",
       "python-verify.yml",
     ]) {
       const text = fs.readFileSync(path.join(WORKFLOWS_DIR, name), "utf8");
@@ -253,7 +262,9 @@ describe("GitHub Actions workflows & composite actions invariants", () => {
     const expectedContracts = {
       "browser-verify.yml": {
         inputs: [
+          "artifact-name",
           "axe-paths",
+          "capture-screenshots",
           "check-headers",
           "install-command",
           "node-version",
@@ -262,6 +273,7 @@ describe("GitHub Actions workflows & composite actions invariants", () => {
           "require-csp",
           "require-hsts",
           "require-permissions-policy",
+          "screenshot-themes",
           "target-url",
           "timeout-minutes",
           "working-directory",
