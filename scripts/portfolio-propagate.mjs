@@ -216,7 +216,7 @@ export function createDefaultClient(exec = execText) {
     installDeps(repoDir, packageDirs) {
       for (const dir of packageDirs) {
         const cwd = dir === "." ? repoDir : path.join(repoDir, dir);
-        exec("npm", ["install", "--no-audit", "--no-fund"], { cwd });
+        exec("npm", ["install", "--no-audit", "--no-fund", "--allow-git=all"], { cwd });
       }
     },
     runVerify(cwd, verifyCommand) {
