@@ -100,7 +100,8 @@
       "usesWorkflows": true,
       "packageDirs": ["."],
       "health": {
-        "url": "https://kantorei.net/api/health",
+        "url": "https://kantoreimn.org/api/health",
+        "enabled": false,
         "expectedJsonField": "status",
         "expectedJsonValues": "ok,healthy"
       }
