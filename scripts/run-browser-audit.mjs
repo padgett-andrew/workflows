@@ -12,6 +12,11 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import {
+  captureThemeScreenshots,
+  parseScreenshotThemes,
+  writeScreenshotsSummaryReport,
+} from "./browser-audit-screenshots.mjs";
+import {
   enableTelemetryBodyInterception,
   formatTelemetryErrorBeacon,
   formatThirdPartyUnloadNotice,
@@ -260,11 +265,18 @@ export async function runBrowserAudit({
   networkIdleTimeoutMs = 8000,
   navRetries = 1,
   navRetryDelayMs = 3000,
+  screenshotDir = "",
+  screenshotThemes = "light,dark",
+  summaryFile = "",
+  artifactName = "browser-verify-screenshots",
 } = {}) {
   const urls = resolveTargetUrls(targetUrl, axePaths);
+  const resolvedScreenshotDir = String(screenshotDir ?? "").trim();
+  const parsedThemes = resolvedScreenshotDir ? parseScreenshotThemes(screenshotThemes) : [];
   const { chromium, AxeBuilder } = loadDeps(toolsDir);
   const results = [];
   const errors = [];
+  const screenshots = [];
 
   const browser = await chromium.launch({ headless: true });
   try {
@@ -291,6 +303,20 @@ export async function runBrowserAudit({
           for (const err of result.errors) {
             errors.push(`[${viewport.name}] ${url}: ${err}`);
           }
+          if (
+            resolvedScreenshotDir &&
+            !result.errors.some((e) => e.startsWith("Navigation failed:"))
+          ) {
+            screenshots.push(
+              ...(await captureThemeScreenshots({
+                page,
+                url,
+                viewport,
+                themes: parsedThemes,
+                screenshotDir: resolvedScreenshotDir,
+              }))
+            );
+          }
         } finally {
           await context.close();
         }
@@ -300,7 +326,11 @@ export async function runBrowserAudit({
     await browser.close();
   }
 
-  return { ok: errors.length === 0, results, errors };
+  if (resolvedScreenshotDir) {
+    writeScreenshotsSummaryReport({ summaryFile, targetUrl, results, screenshots, artifactName });
+  }
+
+  return { ok: errors.length === 0, results, errors, screenshots };
 }
 
 function parsePositiveEnvInt(raw, fallback) {
@@ -309,12 +339,17 @@ function parsePositiveEnvInt(raw, fallback) {
 }
 
 async function runCli() {
+  const screenshotDir = process.env.SCREENSHOT_DIR ?? "";
   const report = await runBrowserAudit({
     targetUrl: process.env.TARGET_URL,
     axePaths: process.env.AXE_PATHS ?? "/",
     toolsDir: process.env.TOOLS_DIR,
     navTimeoutMs: parsePositiveEnvInt(process.env.NAV_TIMEOUT_MS, 30000),
     networkIdleTimeoutMs: parsePositiveEnvInt(process.env.NETWORK_IDLE_TIMEOUT_MS, 8000),
+    screenshotDir,
+    screenshotThemes: process.env.SCREENSHOT_THEMES ?? "light,dark",
+    summaryFile: process.env.SCREENSHOT_SUMMARY_FILE ?? "",
+    artifactName: process.env.ARTIFACT_NAME || "browser-verify-screenshots",
   });
 
   for (const item of report.results) {
@@ -331,6 +366,10 @@ async function runCli() {
     for (const notice of item.notices) {
       console.log(`INFO [browser:${item.viewport}] ${item.url} — ${notice}`);
     }
+  }
+
+  if (report.screenshots.length > 0) {
+    console.log(`Captured ${report.screenshots.length} screenshot(s) in ${screenshotDir}`);
   }
 
   if (!report.ok) {

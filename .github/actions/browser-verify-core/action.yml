@@ -45,6 +45,18 @@ inputs:
     description: Dependency install command when playwright-command is set
     required: false
     default: "npm ci"
+  capture-screenshots:
+    description: Capture full-page desktop & mobile screenshots across configured themes when playwright-command is empty
+    required: false
+    default: "false"
+  screenshot-themes:
+    description: Comma-separated themes to capture when capture-screenshots is true (light, dark, or light,dark)
+    required: false
+    default: "light,dark"
+  artifact-name:
+    description: Artifact name for uploaded browser-verify screenshots when capture-screenshots is true
+    required: false
+    default: "browser-verify-screenshots"
 
 runs:
   using: composite
@@ -104,9 +116,24 @@ runs:
         TOOLS_DIR: ${{ runner.temp }}/browser-verify-tools
         TARGET_URL: ${{ inputs.target-url }}
         AXE_PATHS: ${{ inputs.axe-paths }}
+        SCREENSHOT_DIR: ${{ inputs.capture-screenshots == 'true' && format('{0}/browser-verify-screenshots', runner.temp) || '' }}
+        SCREENSHOT_THEMES: ${{ inputs.screenshot-themes }}
+        ARTIFACT_NAME: ${{ inputs.artifact-name }}
       run: |
         set -euo pipefail
+        if [ -n "${SCREENSHOT_DIR}" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+          export SCREENSHOT_SUMMARY_FILE="${GITHUB_STEP_SUMMARY}"
+        fi
         node "${ACTION_PATH}/../../../scripts/run-browser-audit.mjs"
+
+    - name: Upload browser-verify screenshots
+      if: (success() || failure()) && inputs.capture-screenshots == 'true' && inputs.playwright-command == ''
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: ${{ runner.temp }}/browser-verify-screenshots/*.png
+        if-no-files-found: ignore
+        retention-days: 14
 
     - name: Install repository dependencies
       if: inputs.playwright-command != ''

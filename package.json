@@ -1,6 +1,6 @@
 {
   "name": "@apadgett/standards",
-  "version": "2.2.1",
+  "version": "2.3.0",
   "description": "Shared engineering standards, lint/typecheck/architecture presets, fitness CLI, and reusable GitHub Actions workflows for padgett-andrew repositories.",
   "type": "module",
   "private": false,
@@ -26,6 +26,7 @@
     "biome-manifest.json",
     "bin",
     "configs",
+    "skills",
     "src",
     "templates",
     "README.md"

@@ -48,10 +48,12 @@ describe("shared config presets & package manifest", () => {
     );
     const nodeVersion = fs.readFileSync(path.join(REPO_ROOT, ".node-version"), "utf8").trim();
 
-    assert.equal(pkg.version, "2.2.1");
+    assert.equal(pkg.version, "2.3.0");
+    assert.ok(pkg.files.includes("skills"), "package.json#files must include skills");
     assert.equal(portfolio.expectedStandardsTag, `v${pkg.version}`);
     assert.equal(portfolio.expectedNodeMajor, nodeVersion);
     assert.equal(portfolio.expectedDesignTag, "v1.7.0");
+    assert.equal(portfolio.expectedDecisionEngineTag, "engine-v1.1.0");
     assert.match(pkg.peerDependencies["dependency-cruiser"], /\^18\.0\.0/);
   });
 
@@ -276,6 +278,23 @@ describe("shared config presets & package manifest", () => {
       fs.readFileSync(path.join(REPO_ROOT, "configs/portfolio.json"), "utf8")
     );
     assert.equal(manifest.repos.length, 10);
+    for (const repo of manifest.repos) {
+      assert.equal(
+        typeof repo.verifyCommand === "string" && repo.verifyCommand.length > 0,
+        true,
+        `${repo.name} must define a non-empty verifyCommand`
+      );
+      assert.equal(
+        typeof repo.usesDecisionEngine,
+        "boolean",
+        `${repo.name} must define boolean usesDecisionEngine`
+      );
+    }
+    assert.deepEqual(
+      manifest.repos.filter((r) => r.usesDecisionEngine).map((r) => r.name),
+      ["apadgett-com", "personal-finance"]
+    );
+    assert.equal(manifest.repos.find((r) => r.name === "macros")?.verifyCommand, "make verify");
     assert.equal(manifest.repos.find((r) => r.name === "kantorei")?.usesDesign, true);
     assert.deepEqual(manifest.repos.find((r) => r.name === "kantorei")?.health, {
       url: "https://kantoreimn.org/api/health",

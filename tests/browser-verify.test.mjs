@@ -1,9 +1,18 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import fs from "node:fs";
 import http from "node:http";
+import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { promisify } from "node:util";
+import {
+  applyPageTheme,
+  buildScreenshotFilename,
+  captureThemeScreenshots,
+  formatScreenshotsSummaryMarkdown,
+  parseScreenshotThemes,
+} from "../scripts/browser-audit-screenshots.mjs";
 import {
   checkLiveTarget,
   hasFrameAncestorsDirective,
@@ -48,6 +57,8 @@ function makeResponse(status, body, headersObj = STRICT_HEADERS) {
 
 function createMockPlaywrightDeps(scenario = {}) {
   const visited = [];
+  const emulatedMedia = [];
+  const screenshotsTaken = [];
 
   const chromium = {
     async launch() {
@@ -108,6 +119,24 @@ function createMockPlaywrightDeps(scenario = {}) {
               return { status: () => status };
             },
             async waitForLoadState() {},
+            async waitForTimeout() {},
+            async emulateMedia(mediaOpts) {
+              emulatedMedia.push({
+                url: currentUrl,
+                viewport: opts.viewport,
+                ...mediaOpts,
+              });
+            },
+            async screenshot(shotOpts) {
+              screenshotsTaken.push({
+                url: currentUrl,
+                viewport: opts.viewport,
+                ...shotOpts,
+              });
+              if (shotOpts?.path) {
+                fs.writeFileSync(shotOpts.path, Buffer.from("PNG"));
+              }
+            },
             async evaluate() {
               const mobileWidth = opts.viewport.width;
               const extra = opts.isMobile ? (scenario.mobileOverflowPx ?? 0) : 0;
@@ -145,7 +174,7 @@ function createMockPlaywrightDeps(scenario = {}) {
     }
   }
 
-  return { chromium, AxeBuilder: MockAxeBuilder, visited };
+  return { chromium, AxeBuilder: MockAxeBuilder, visited, emulatedMedia, screenshotsTaken };
 }
 
 describe("scripts/check-live-headers.mjs", () => {
@@ -1023,5 +1052,338 @@ describe("scripts/run-browser-audit.mjs", () => {
         },
       })
     );
+  });
+});
+
+describe("scripts/browser-audit-screenshots.mjs", () => {
+  it("parses comma-separated themes, deduplicates, defaults blank input, and rejects invalid themes", () => {
+    assert.deepEqual(parseScreenshotThemes("light,dark"), ["light", "dark"]);
+    assert.deepEqual(parseScreenshotThemes(" DARK , light "), ["dark", "light"]);
+    assert.deepEqual(parseScreenshotThemes("light,light"), ["light"]);
+    assert.deepEqual(parseScreenshotThemes(["dark", "light", "dark"]), ["dark", "light"]);
+    assert.deepEqual(parseScreenshotThemes(""), ["light", "dark"]);
+    assert.deepEqual(parseScreenshotThemes(undefined), ["light", "dark"]);
+
+    assert.throws(() => parseScreenshotThemes("sepia"), /Invalid screenshot theme "sepia"/);
+    assert.throws(() => parseScreenshotThemes("light,system"), /Invalid screenshot theme "system"/);
+  });
+
+  it("builds deterministic sanitized screenshot filenames for root, nested, query, and unsafe paths", () => {
+    assert.equal(
+      buildScreenshotFilename("https://pr-42.workers.dev/", "desktop", "light"),
+      "root--desktop--light.png"
+    );
+    assert.equal(
+      buildScreenshotFilename("https://pr-42.workers.dev/login", "mobile", "dark"),
+      "login--mobile--dark.png"
+    );
+    assert.equal(
+      buildScreenshotFilename(
+        "https://pr-42.workers.dev/projects/decision-lab/",
+        "desktop",
+        "dark"
+      ),
+      "projects-decision-lab--desktop--dark.png"
+    );
+    assert.equal(
+      buildScreenshotFilename("https://pr-42.workers.dev/?tab=overview", "mobile", "light"),
+      "root-tab-overview--mobile--light.png"
+    );
+    assert.equal(buildScreenshotFilename("/", "desktop", "light"), "root--desktop--light.png");
+    assert.equal(
+      buildScreenshotFilename("/../../etc/passwd", "desktop", "dark"),
+      "etc-passwd--desktop--dark.png"
+    );
+  });
+
+  it("applies colorScheme, localStorage, data-theme, .dark/.light classes, and settle wait in applyPageTheme", async () => {
+    const storage = new Map();
+    const classes = new Set(["light"]);
+    const attributes = new Map();
+    const dataset = {};
+    const emulated = [];
+    const waited = [];
+
+    const prevLocalStorage = globalThis.localStorage;
+    const prevDocument = globalThis.document;
+    globalThis.localStorage = {
+      setItem(k, v) {
+        storage.set(k, v);
+      },
+    };
+    globalThis.document = {
+      querySelector(selector) {
+        if (selector === "script[data-storage-key]") {
+          return {
+            getAttribute(name) {
+              return name === "data-storage-key" ? "custom-app-theme" : null;
+            },
+          };
+        }
+        return null;
+      },
+      documentElement: {
+        dataset,
+        setAttribute(k, v) {
+          attributes.set(k, v);
+        },
+        classList: {
+          toggle(cls, force) {
+            if (force) classes.add(cls);
+            else classes.delete(cls);
+          },
+        },
+      },
+    };
+
+    const page = {
+      async emulateMedia(opts) {
+        emulated.push(opts);
+      },
+      async evaluate(fn, arg) {
+        return fn(arg);
+      },
+      async waitForTimeout(ms) {
+        waited.push(ms);
+      },
+    };
+
+    try {
+      await applyPageTheme(page, "dark", { settleDelayMs: 25 });
+      assert.deepEqual(emulated, [{ colorScheme: "dark" }]);
+      assert.equal(storage.get("theme"), "dark");
+      assert.equal(storage.get("pd-theme"), "dark");
+      assert.equal(storage.get("custom-app-theme"), "dark");
+      assert.equal(dataset.theme, "dark");
+      assert.equal(attributes.get("data-theme-preference"), "dark");
+      assert.equal(classes.has("dark"), true);
+      assert.equal(classes.has("light"), false);
+      assert.deepEqual(waited, [25]);
+
+      await applyPageTheme(page, "light", { settleDelayMs: 0 });
+      assert.deepEqual(emulated, [{ colorScheme: "dark" }, { colorScheme: "light" }]);
+      assert.equal(storage.get("theme"), "light");
+      assert.equal(dataset.theme, "light");
+      assert.equal(classes.has("dark"), false);
+      assert.equal(classes.has("light"), true);
+
+      await assert.rejects(() => applyPageTheme(page, "neon"), /Invalid screenshot theme "neon"/);
+    } finally {
+      globalThis.localStorage = prevLocalStorage;
+      globalThis.document = prevDocument;
+    }
+  });
+
+  it("captures full-page screenshots across themes and formats crisp markdown summaries", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "browser-verify-shots-"));
+    const calls = [];
+    const page = {
+      async emulateMedia(opts) {
+        calls.push(`media:${opts.colorScheme}`);
+      },
+      async evaluate() {
+        calls.push("evaluate");
+      },
+      async waitForTimeout() {},
+      async screenshot(opts) {
+        calls.push(`shot:${path.basename(opts.path)}:fullPage=${opts.fullPage}`);
+        fs.writeFileSync(opts.path, Buffer.from("PNG"));
+      },
+    };
+
+    try {
+      const captured = await captureThemeScreenshots({
+        page,
+        url: "https://pr-42.workers.dev/login",
+        viewport: { name: "mobile" },
+        themes: "light,dark",
+        screenshotDir: tmpDir,
+        settleDelayMs: 0,
+      });
+
+      assert.equal(captured.length, 2);
+      assert.deepEqual(
+        captured.map((c) => ({
+          url: c.url,
+          viewport: c.viewport,
+          theme: c.theme,
+          filename: c.filename,
+        })),
+        [
+          {
+            url: "https://pr-42.workers.dev/login",
+            viewport: "mobile",
+            theme: "light",
+            filename: "login--mobile--light.png",
+          },
+          {
+            url: "https://pr-42.workers.dev/login",
+            viewport: "mobile",
+            theme: "dark",
+            filename: "login--mobile--dark.png",
+          },
+        ]
+      );
+      assert.deepEqual(calls, [
+        "media:light",
+        "evaluate",
+        "shot:login--mobile--light.png:fullPage=true",
+        "media:dark",
+        "evaluate",
+        "shot:login--mobile--dark.png:fullPage=true",
+      ]);
+      for (const shot of captured) {
+        assert.equal(fs.existsSync(shot.filePath), true);
+      }
+
+      const emptyCapture = await captureThemeScreenshots({
+        page,
+        url: "https://pr-42.workers.dev/",
+        viewport: "desktop",
+        themes: "light",
+        screenshotDir: "",
+      });
+      assert.deepEqual(emptyCapture, []);
+
+      const markdown = formatScreenshotsSummaryMarkdown({
+        targetUrl: "https://pr-42.workers.dev",
+        results: [
+          { url: "https://pr-42.workers.dev/", viewport: "desktop", ok: true, errors: [] },
+          { url: "https://pr-42.workers.dev/", viewport: "mobile", ok: true, errors: [] },
+          {
+            url: "https://pr-42.workers.dev/login",
+            viewport: "desktop",
+            ok: false,
+            errors: ["axe(serious) color-contrast"],
+          },
+          { url: "https://pr-42.workers.dev/login", viewport: "mobile", ok: true, errors: [] },
+        ],
+        screenshots: captured,
+        artifactName: "my-preview-shots",
+      });
+      assert.match(markdown, /### Browser Verify Screenshots/);
+      assert.match(markdown, /Target: `https:\/\/pr-42\.workers\.dev`/);
+      assert.match(
+        markdown,
+        /\| Route \| Desktop \| Mobile \| Desktop \(light\) \| Desktop \(dark\) \| Mobile \(light\) \| Mobile \(dark\) \|/
+      );
+      assert.match(
+        markdown,
+        /\| `\/login` \| FAIL \(1\) \| PASS \| — \| — \| `login--mobile--light\.png` \| `login--mobile--dark\.png` \|/
+      );
+      assert.match(markdown, /Download the \*\*`my-preview-shots`\*\* artifact \(2 PNGs\)/);
+
+      const lightOnlyMd = formatScreenshotsSummaryMarkdown({
+        targetUrl: "https://kantorei.workers.dev",
+        results: [
+          { url: "https://kantorei.workers.dev/", viewport: "desktop", ok: true, errors: [] },
+        ],
+        screenshots: [
+          {
+            url: "https://kantorei.workers.dev/",
+            viewport: "desktop",
+            theme: "light",
+            filename: "root--desktop--light.png",
+            filePath: "/tmp/root--desktop--light.png",
+          },
+        ],
+        artifactName: "kantorei-shots",
+      });
+      assert.match(
+        lightOnlyMd,
+        /\| Route \| Desktop \| Mobile \| Desktop \(light\) \| Mobile \(light\) \|/
+      );
+      assert.doesNotMatch(lightOnlyMd, /\(dark\)/);
+      assert.match(lightOnlyMd, /\(1 PNG\)/);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("integrates optional screenshot capture and summary writing into runBrowserAudit", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "browser-audit-e2e-"));
+    const screenshotDir = path.join(tmpDir, "shots");
+    const summaryFile = path.join(tmpDir, "summary.md");
+
+    try {
+      // 1. Default behavior (screenshotDir empty) takes zero screenshots and writes no summary
+      const noShotMock = createMockPlaywrightDeps();
+      const noShotReport = await runBrowserAudit({
+        targetUrl: "https://pr-10-site.workers.dev",
+        axePaths: "/,/login",
+        loadDeps: () => noShotMock,
+        navRetries: 0,
+        summaryFile,
+      });
+      assert.equal(noShotReport.ok, true);
+      assert.deepEqual(noShotReport.screenshots, []);
+      assert.equal(noShotMock.screenshotsTaken.length, 0);
+      assert.equal(noShotMock.emulatedMedia.length, 0);
+      assert.equal(fs.existsSync(summaryFile), false);
+
+      // 2. When screenshotDir is set, captures every (url, viewport, theme) and writes summary
+      const withShotMock = createMockPlaywrightDeps();
+      const withShotReport = await runBrowserAudit({
+        targetUrl: "https://pr-10-site.workers.dev",
+        axePaths: "/,/login",
+        loadDeps: () => withShotMock,
+        navRetries: 0,
+        screenshotDir,
+        screenshotThemes: "light,dark",
+        summaryFile,
+        artifactName: "pr-10-previews",
+      });
+      assert.equal(withShotReport.ok, true);
+      assert.equal(withShotReport.screenshots.length, 8);
+      assert.equal(withShotMock.screenshotsTaken.length, 8);
+      assert.ok(withShotMock.screenshotsTaken.every((s) => s.fullPage === true));
+      assert.deepEqual(
+        withShotReport.screenshots.map((s) => s.filename),
+        [
+          "root--desktop--light.png",
+          "root--desktop--dark.png",
+          "login--desktop--light.png",
+          "login--desktop--dark.png",
+          "root--mobile--light.png",
+          "root--mobile--dark.png",
+          "login--mobile--light.png",
+          "login--mobile--dark.png",
+        ]
+      );
+      for (const shot of withShotReport.screenshots) {
+        assert.equal(fs.existsSync(shot.filePath), true);
+      }
+
+      const writtenSummary = fs.readFileSync(summaryFile, "utf8");
+      assert.match(writtenSummary, /### Browser Verify Screenshots/);
+      assert.match(writtenSummary, /`root--desktop--light\.png`/);
+      assert.match(writtenSummary, /`login--mobile--dark\.png`/);
+      assert.match(writtenSummary, /`pr-10-previews`/);
+
+      // 3. When navigation fails, skips screenshot capture for that route cleanly without throwing
+      const navFailMock = createMockPlaywrightDeps({
+        onGoto() {
+          throw new Error("net::ERR_CONNECTION_REFUSED");
+        },
+      });
+      const failSummaryFile = path.join(tmpDir, "fail-summary.md");
+      const navFailReport = await runBrowserAudit({
+        targetUrl: "https://pr-11-down.workers.dev",
+        axePaths: "/",
+        loadDeps: () => navFailMock,
+        navRetries: 0,
+        screenshotDir: path.join(tmpDir, "fail-shots"),
+        summaryFile: failSummaryFile,
+      });
+      assert.equal(navFailReport.ok, false);
+      assert.deepEqual(navFailReport.screenshots, []);
+      assert.equal(navFailMock.screenshotsTaken.length, 0);
+      assert.match(
+        fs.readFileSync(failSummaryFile, "utf8"),
+        /No screenshots were captured for artifact/
+      );
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });
