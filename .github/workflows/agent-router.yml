@@ -1,0 +1,300 @@
+name: Autonomous Agent Router
+
+on:
+  workflow_call:
+    inputs:
+      event-name:
+        description: Triggering GitHub event name (issues, issue_comment, workflow_dispatch)
+        type: string
+        required: true
+      event-action:
+        description: Triggering GitHub event action (opened, labeled, created)
+        type: string
+        required: false
+        default: ""
+      issue-number:
+        description: Issue or pull request number
+        type: number
+        required: true
+      issue-title:
+        description: Issue title (used to skip Dependency Dashboard and feed triage/spec)
+        type: string
+        required: false
+        default: ""
+      issue-body:
+        description: Issue body text
+        type: string
+        required: false
+        default: ""
+      issue-label:
+        description: Label name when triggered by issues.labeled
+        type: string
+        required: false
+        default: ""
+      is-pr-comment:
+        description: Whether an issue_comment event was posted on a pull request
+        type: boolean
+        required: false
+        default: false
+      comment-body:
+        description: Comment text when triggered by issue_comment.created
+        type: string
+        required: false
+        default: ""
+      auto-triage:
+        description: Automatically triage bare owner-opened issues (auto-solve clear tasks, spec ambiguous ones)
+        type: boolean
+        required: false
+        default: true
+      provider:
+        description: Default headless agent provider (auto, claude, codex, gemini)
+        type: string
+        required: false
+        default: "auto"
+      model:
+        description: Optional model override
+        type: string
+        required: false
+        default: ""
+      stack:
+        description: Repository toolchain stack (node, go, python, go-node, python-node, hybrid, ops)
+        type: string
+        required: false
+        default: "node"
+      verify-command:
+        description: Verification command executed after each agent turn
+        type: string
+        required: false
+        default: "npm run verify"
+      install-command:
+        description: Dependency install command run before invoking the agent
+        type: string
+        required: false
+        default: "npm ci"
+      working-directory:
+        description: Working directory for install and verify commands
+        type: string
+        required: false
+        default: "."
+      allow-automerge:
+        description: Allow auto-merge for eligible low-risk issues
+        type: boolean
+        required: false
+        default: false
+      allowed-actors:
+        description: Comma-separated GitHub usernames permitted to trigger autonomous routing
+        type: string
+        required: false
+        default: "padgett-andrew"
+      project-number:
+        description: Optional Portfolio GitHub Project v2 number for status sync
+        type: string
+        required: false
+        default: ""
+      timeout-minutes:
+        description: Job timeout in minutes for execution jobs
+        type: number
+        required: false
+        default: 30
+    secrets:
+      AGENT_GH_TOKEN:
+        description: Scoped PAT or GitHub App token for PR creation, comments, and Project v2 sync
+        required: false
+      ANTHROPIC_API_KEY:
+        description: Optional Anthropic API key for Claude Code CLI
+        required: false
+      GEMINI_API_KEY:
+        description: Optional Google Gemini API key for Gemini CLI
+        required: false
+      OPENAI_API_KEY:
+        description: Optional OpenAI API key for Codex CLI
+        required: false
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+  actions: read
+
+jobs:
+  route:
+    name: Route Agent Intent (#${{ inputs.issue-number }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: agent-router-core-${{ github.repository }}-${{ inputs.issue-number }}
+      cancel-in-progress: false
+    outputs:
+      action: ${{ steps.classify.outputs.action }}
+      reason: ${{ steps.classify.outputs.reason }}
+      target-number: ${{ steps.classify.outputs.target_number }}
+      provider: ${{ steps.classify.outputs.provider }}
+      allow-automerge: ${{ steps.classify.outputs.allow_automerge }}
+    steps:
+      - name: Checkout workflows control plane
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: padgett-andrew/workflows
+          ref: v2
+          path: .workflows-control-plane
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .workflows-control-plane/.node-version
+
+      - name: Classify event into solve, spec, fix, triage, or noop
+        id: classify
+        env:
+          EVENT_NAME: ${{ inputs.event-name }}
+          EVENT_ACTION: ${{ inputs.event-action }}
+          EVENT_ACTOR: ${{ github.actor }}
+          ALLOWED_ACTORS: ${{ inputs.allowed-actors }}
+          ISSUE_NUMBER: ${{ inputs.issue-number }}
+          ISSUE_TITLE: ${{ inputs.issue-title }}
+          ISSUE_BODY: ${{ inputs.issue-body }}
+          ISSUE_LABEL: ${{ inputs.issue-label }}
+          IS_PR_COMMENT: ${{ inputs.is-pr-comment }}
+          COMMENT_BODY: ${{ inputs.comment-body }}
+          AUTO_TRIAGE: ${{ inputs.auto-triage }}
+          ALLOW_AUTOMERGE: ${{ inputs.allow-automerge }}
+        run: |
+          set -euo pipefail
+          node .workflows-control-plane/scripts/agent-router.mjs
+
+  solve:
+    name: Dispatch Agent Solve
+    needs: route
+    if: needs.route.outputs.action == 'solve'
+    uses: padgett-andrew/workflows/.github/workflows/agent-solve.yml@v2
+    with:
+      issue-number: ${{ fromJSON(needs.route.outputs.target-number) }}
+      provider: ${{ needs.route.outputs.provider == 'auto' && inputs.provider || needs.route.outputs.provider }}
+      model: ${{ inputs.model }}
+      stack: ${{ inputs.stack }}
+      verify-command: ${{ inputs.verify-command }}
+      install-command: ${{ inputs.install-command }}
+      working-directory: ${{ inputs.working-directory }}
+      allow-automerge: ${{ needs.route.outputs.allow-automerge == 'true' }}
+      allowed-actors: ${{ inputs.allowed-actors }}
+      project-number: ${{ inputs.project-number }}
+      timeout-minutes: ${{ inputs.timeout-minutes }}
+    secrets:
+      AGENT_GH_TOKEN: ${{ secrets.AGENT_GH_TOKEN }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+
+  fix:
+    name: Dispatch PR Autofix
+    needs: route
+    if: needs.route.outputs.action == 'fix'
+    uses: padgett-andrew/workflows/.github/workflows/pr-autofix.yml@v2
+    with:
+      pr-number: ${{ fromJSON(needs.route.outputs.target-number) }}
+      provider: ${{ needs.route.outputs.provider == 'auto' && inputs.provider || needs.route.outputs.provider }}
+      model: ${{ inputs.model }}
+      stack: ${{ inputs.stack }}
+      verify-command: ${{ inputs.verify-command }}
+      install-command: ${{ inputs.install-command }}
+      working-directory: ${{ inputs.working-directory }}
+      allowed-actors: ${{ inputs.allowed-actors }}
+      force: true
+      project-number: ${{ inputs.project-number }}
+      timeout-minutes: ${{ inputs.timeout-minutes }}
+    secrets:
+      AGENT_GH_TOKEN: ${{ secrets.AGENT_GH_TOKEN }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+
+  triage-or-spec:
+    name: Autonomous Triage / Spec (#${{ inputs.issue-number }})
+    needs: route
+    if: needs.route.outputs.action == 'triage' || needs.route.outputs.action == 'spec'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      auto-solve: ${{ steps.run-readonly.outputs.auto_solve }}
+    steps:
+      - name: Checkout target repository (read-only context)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Checkout workflows control plane
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: padgett-andrew/workflows
+          ref: v2
+          path: .workflows-control-plane
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .workflows-control-plane/.node-version
+
+      - name: Run read-only triage or spec agent
+        id: run-readonly
+        env:
+          GH_TOKEN: ${{ secrets.AGENT_GH_TOKEN || github.token }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ROUTER_MODE: ${{ needs.route.outputs.action }}
+          PROVIDER: ${{ needs.route.outputs.provider == 'auto' && inputs.provider || needs.route.outputs.provider }}
+          MODEL: ${{ inputs.model }}
+          TARGET_REPO: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ inputs.issue-number }}
+          ISSUE_TITLE: ${{ inputs.issue-title }}
+          ISSUE_BODY: ${{ inputs.issue-body }}
+          PROJECT_NUMBER: ${{ inputs.project-number }}
+        run: |
+          set -euo pipefail
+          if [ -z "${ANTHROPIC_API_KEY:-}" ] && [ -z "${GEMINI_API_KEY:-}" ] && [ -z "${OPENAI_API_KEY:-}" ]; then
+            echo "::notice::No model API key configured; skipping autonomous triage/spec."
+            echo "auto_solve=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          OUT_JSON="${RUNNER_TEMP}/triage-result.json"
+          REPO_DIR="$PWD" RESULT_FILE="$OUT_JSON" node .workflows-control-plane/scripts/agent-router.mjs --run-readonly
+          VERDICT="$(jq -r '.verdict // "NEEDS_SPEC"' "$OUT_JSON")"
+          COMMENT_FILE="${RUNNER_TEMP}/triage-comment.md"
+          jq -r '.commentBody // ""' "$OUT_JSON" > "$COMMENT_FILE"
+          if [ -s "$COMMENT_FILE" ]; then
+            gh issue comment "$ISSUE_NUMBER" --repo "$TARGET_REPO" --body-file "$COMMENT_FILE"
+          fi
+          if [ "$ROUTER_MODE" = "triage" ] && [ "$VERDICT" = "READY" ]; then
+            echo "auto_solve=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "auto_solve=false" >> "$GITHUB_OUTPUT"
+            if [ -n "$PROJECT_NUMBER" ]; then
+              PROJECT_OWNER="padgett-andrew" ITEM_NUMBER="$ISSUE_NUMBER" ITEM_KIND="issue" TARGET_STATUS="Spec" \
+                node .workflows-control-plane/scripts/sync-project-status.mjs || true
+            fi
+          fi
+
+  triage-solve:
+    name: Auto-Dispatch Solve After Triage
+    needs: [route, triage-or-spec]
+    if: needs.triage-or-spec.outputs.auto-solve == 'true'
+    uses: padgett-andrew/workflows/.github/workflows/agent-solve.yml@v2
+    with:
+      issue-number: ${{ fromJSON(needs.route.outputs.target-number) }}
+      provider: ${{ inputs.provider }}
+      model: ${{ inputs.model }}
+      stack: ${{ inputs.stack }}
+      verify-command: ${{ inputs.verify-command }}
+      install-command: ${{ inputs.install-command }}
+      working-directory: ${{ inputs.working-directory }}
+      allow-automerge: ${{ inputs.allow-automerge }}
+      allowed-actors: ${{ inputs.allowed-actors }}
+      project-number: ${{ inputs.project-number }}
+      timeout-minutes: ${{ inputs.timeout-minutes }}
+    secrets:
+      AGENT_GH_TOKEN: ${{ secrets.AGENT_GH_TOKEN }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}

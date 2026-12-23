@@ -1,0 +1,286 @@
+name: Autonomous PR CI Autofix
+
+on:
+  workflow_call:
+    inputs:
+      pr-number:
+        description: Pull request number to inspect and autofix
+        type: number
+        required: true
+      failed-run-id:
+        description: Optional failed GitHub Actions workflow run ID whose logs should be fed to the agent
+        type: string
+        required: false
+        default: ""
+      provider:
+        description: Headless agent provider (auto, claude, codex, gemini)
+        type: string
+        required: false
+        default: "auto"
+      model:
+        description: Optional model override
+        type: string
+        required: false
+        default: ""
+      stack:
+        description: Repository toolchain stack (node, go, python, go-node, python-node, hybrid, ops)
+        type: string
+        required: false
+        default: "node"
+      verify-command:
+        description: Verification command executed before pushing fix
+        type: string
+        required: false
+        default: "npm run verify"
+      install-command:
+        description: Dependency install command run before invoking the agent
+        type: string
+        required: false
+        default: "npm ci"
+      working-directory:
+        description: Working directory for install and verify commands
+        type: string
+        required: false
+        default: "."
+      max-attempts:
+        description: Maximum automatic CI autofix attempts per PR before marking agent-blocked
+        type: number
+        required: false
+        default: 2
+      max-turns:
+        description: Maximum provider turns per autofix attempt
+        type: number
+        required: false
+        default: 20
+      allowed-actors:
+        description: Comma-separated GitHub usernames permitted to trigger forced /fix runs
+        type: string
+        required: false
+        default: "padgett-andrew"
+      force:
+        description: Bypass branch eligibility / retry cap (used when owner explicitly comments /fix)
+        type: boolean
+        required: false
+        default: false
+      project-number:
+        description: Optional Portfolio GitHub Project v2 number for status sync
+        type: string
+        required: false
+        default: ""
+      timeout-minutes:
+        description: Job timeout in minutes
+        type: number
+        required: false
+        default: 30
+    secrets:
+      AGENT_GH_TOKEN:
+        description: Scoped PAT or GitHub App token so pushed fix commits re-trigger CI
+        required: false
+      ANTHROPIC_API_KEY:
+        description: Optional Anthropic API key for Claude Code CLI
+        required: false
+      GEMINI_API_KEY:
+        description: Optional Google Gemini API key for Gemini CLI
+        required: false
+      OPENAI_API_KEY:
+        description: Optional OpenAI API key for Codex CLI
+        required: false
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+  actions: read
+
+jobs:
+  autofix:
+    name: PR Autofix (#${{ inputs.pr-number }})
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    concurrency:
+      group: pr-autofix-core-${{ github.repository }}-pr-${{ inputs.pr-number }}
+      cancel-in-progress: false
+    steps:
+      - name: Checkout workflows control plane
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: padgett-andrew/workflows
+          ref: v2
+          path: .workflows-control-plane
+          persist-credentials: false
+
+      - name: Setup Node.js for autofix control plane
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .workflows-control-plane/.node-version
+
+      - name: Inspect PR and evaluate autofix gate
+        id: gate
+        env:
+          GH_TOKEN: ${{ secrets.AGENT_GH_TOKEN || github.token }}
+          TARGET_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ inputs.pr-number }}
+          MAX_ATTEMPTS: ${{ inputs.max-attempts }}
+          FORCE_AUTOFIX: ${{ inputs.force }}
+          EVENT_ACTOR: ${{ github.actor }}
+          ALLOWED_ACTORS: ${{ inputs.allowed-actors }}
+        run: |
+          set -euo pipefail
+          if [ "$FORCE_AUTOFIX" = "true" ]; then
+            ALLOWED_LC=",$(printf '%s' "$ALLOWED_ACTORS" | tr '[:upper:]' '[:lower:]' | tr -d ' '),"
+            ACTOR_LC="$(printf '%s' "$EVENT_ACTOR" | tr '[:upper:]' '[:lower:]')"
+            if [[ "$ALLOWED_LC" != *",${ACTOR_LC},"* ]]; then
+              echo "allowed=false" >> "$GITHUB_OUTPUT"
+              echo "reason=unauthorized_actor" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          PR_JSON="${RUNNER_TEMP}/autofix-pr.json"
+          gh pr view "$PR_NUMBER" --repo "$TARGET_REPO" \
+            --json number,title,state,isDraft,isCrossRepository,headRefName,labels,comments \
+            > "$PR_JSON"
+          {
+            echo "head_ref=$(jq -r '.headRefName' "$PR_JSON")"
+            echo "is_draft=$(jq -r '.isDraft' "$PR_JSON")"
+          } >> "$GITHUB_OUTPUT"
+          PR_JSON_FILE="$PR_JSON" node .workflows-control-plane/scripts/pr-autofix.mjs --check
+
+      - name: Mark PR blocked when retry budget is exhausted
+        if: steps.gate.outputs.allowed != 'true' && steps.gate.outputs.reason == 'max_attempts_reached'
+        env:
+          GH_TOKEN: ${{ secrets.AGENT_GH_TOKEN || github.token }}
+          TARGET_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ inputs.pr-number }}
+          MAX_ATTEMPTS: ${{ inputs.max-attempts }}
+        run: |
+          set -euo pipefail
+          gh pr edit "$PR_NUMBER" --repo "$TARGET_REPO" --add-label "agent-blocked" || true
+          gh pr comment "$PR_NUMBER" --repo "$TARGET_REPO" \
+            --body "Autonomous CI autofix stopped after reaching the retry cap (${MAX_ATTEMPTS} attempts). Labeled \`agent-blocked\` for human review — reply \`/fix\` to trigger another attempt."
+
+      - name: Checkout target PR branch
+        if: steps.gate.outputs.allowed == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.gate.outputs.head_ref }}
+          token: ${{ secrets.AGENT_GH_TOKEN || github.token }}
+          fetch-depth: 0
+
+      - name: Setup Node.js for target repository
+        if: steps.gate.outputs.allowed == 'true' && (inputs.stack == 'node' || inputs.stack == 'go-node' || inputs.stack == 'python-node' || inputs.stack == 'hybrid')
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Setup Go for target repository
+        if: steps.gate.outputs.allowed == 'true' && (inputs.stack == 'go' || inputs.stack == 'go-node' || inputs.stack == 'hybrid')
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: backend/go.mod
+
+      - name: Setup uv (Python) for target repository
+        if: steps.gate.outputs.allowed == 'true' && (inputs.stack == 'python' || inputs.stack == 'python-node' || inputs.stack == 'hybrid')
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - name: Install repository dependencies
+        if: steps.gate.outputs.allowed == 'true' && inputs.install-command != ''
+        working-directory: ${{ inputs.working-directory }}
+        env:
+          INSTALL_CMD: ${{ inputs.install-command }}
+        run: bash -euo pipefail -c "$INSTALL_CMD"
+
+      - name: Run headless autofix agent and push verified repair
+        if: steps.gate.outputs.allowed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.AGENT_GH_TOKEN || github.token }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          TARGET_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ inputs.pr-number }}
+          HEAD_REF: ${{ steps.gate.outputs.head_ref }}
+          IS_DRAFT: ${{ steps.gate.outputs.is_draft }}
+          ATTEMPT: ${{ steps.gate.outputs.attempt }}
+          MAX_ATTEMPTS: ${{ inputs.max-attempts }}
+          FAILED_RUN_ID: ${{ inputs.failed-run-id }}
+          PROVIDER: ${{ inputs.provider }}
+          MODEL: ${{ inputs.model }}
+          MAX_TURNS: ${{ inputs.max-turns }}
+          VERIFY_COMMAND: ${{ inputs.verify-command }}
+          WORKDIR: ${{ inputs.working-directory }}
+          PROJECT_NUMBER: ${{ inputs.project-number }}
+        run: |
+          set -euo pipefail
+          if [ -z "${ANTHROPIC_API_KEY:-}" ] && [ -z "${GEMINI_API_KEY:-}" ] && [ -z "${OPENAI_API_KEY:-}" ]; then
+            echo "::notice::No model API key configured; skipping PR autofix."
+            exit 0
+          fi
+
+          PR_JSON="${RUNNER_TEMP}/autofix-pr.json"
+          PR_TITLE="$(jq -r '.title' "$PR_JSON")"
+          LOGS_FILE="${RUNNER_TEMP}/autofix-failed-logs.txt"
+          if [ -n "$FAILED_RUN_ID" ]; then
+            gh run view "$FAILED_RUN_ID" --repo "$TARGET_REPO" --log-failed > "$LOGS_FILE" 2>&1 || true
+          else
+            : > "$LOGS_FILE"
+          fi
+
+          FEEDBACK_FILE="${RUNNER_TEMP}/autofix-feedback.txt"
+          jq -r '.comments[-5:][] | "@\(.author.login): \(.body)"' "$PR_JSON" > "$FEEDBACK_FILE" 2>/dev/null || : > "$FEEDBACK_FILE"
+
+          PROMPT_FILE="${RUNNER_TEMP}/autofix-prompt.txt"
+          PR_TITLE="$PR_TITLE" FAILED_LOGS_FILE="$LOGS_FILE" REVIEW_FEEDBACK_FILE="$FEEDBACK_FILE" REPO_DIR="$PWD" \
+            node .workflows-control-plane/scripts/pr-autofix.mjs --prompt > "$PROMPT_FILE"
+
+          BASE_SHA="$(git rev-parse HEAD)"
+          RESULT_FILE="${RUNNER_TEMP}/autofix-result.json"
+          set +e
+          AGENT_PROMPT="$(cat "$PROMPT_FILE")" \
+            node .workflows-control-plane/scripts/run-headless-agent.mjs \
+              --repo-dir "$PWD" \
+              --provider "$PROVIDER" \
+              --model "$MODEL" \
+              --verify "$VERIFY_COMMAND" \
+              --verify-cwd "$WORKDIR" \
+              --max-turns "$MAX_TURNS" \
+              --max-verify-retries 1 \
+              --base-ref "$BASE_SHA" \
+              --result-path "$RESULT_FILE"
+          EXIT_CODE=$?
+          set -e
+
+          RESOLVED_PROVIDER="$(jq -r '.provider // "auto"' "$RESULT_FILE" 2>/dev/null || echo "$PROVIDER")"
+          REASON="$(jq -r '.reason // "failed"' "$RESULT_FILE" 2>/dev/null || echo "failed")"
+
+          if [ "$EXIT_CODE" -eq 0 ] && [ "$(jq -r '.ok // false' "$RESULT_FILE" 2>/dev/null)" = "true" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -A
+            if [ -n "$(git diff --cached --name-only)" ]; then
+              git commit -m "fix(ci): autonomous autofix attempt ${ATTEMPT} for PR #${PR_NUMBER}"
+            fi
+            git push origin "HEAD:${HEAD_REF}"
+            COMMIT_SHA="$(git rev-parse HEAD)"
+            CHANGED_FILES="$(jq -r '.changedFiles[]?' "$RESULT_FILE" 2>/dev/null || true)"
+            COMMENT_BODY="$(AUTOFIX_STATUS="fixed" RESOLVED_PROVIDER="$RESOLVED_PROVIDER" COMMIT_SHA="$COMMIT_SHA" CHANGED_FILES="$CHANGED_FILES" \
+              node .workflows-control-plane/scripts/pr-autofix.mjs --comment)"
+            gh pr comment "$PR_NUMBER" --repo "$TARGET_REPO" --body "$COMMENT_BODY"
+            gh pr edit "$PR_NUMBER" --repo "$TARGET_REPO" --remove-label "agent-blocked" 2>/dev/null || true
+            if [ "$IS_DRAFT" = "true" ]; then
+              gh pr ready "$PR_NUMBER" --repo "$TARGET_REPO" || true
+            fi
+            if [ -n "$PROJECT_NUMBER" ]; then
+              PROJECT_OWNER="padgett-andrew" ITEM_NUMBER="$PR_NUMBER" ITEM_KIND="pull_request" TARGET_STATUS="In Review" \
+                node .workflows-control-plane/scripts/sync-project-status.mjs || true
+            fi
+          else
+            DETAIL_FILE="${RUNNER_TEMP}/autofix-detail.txt"
+            jq -r '.verifyOutput // .error // .reason // "Autofix failed"' "$RESULT_FILE" > "$DETAIL_FILE" 2>/dev/null || echo "Autofix failed (${REASON})" > "$DETAIL_FILE"
+            COMMENT_BODY="$(AUTOFIX_STATUS="failed (${REASON})" RESOLVED_PROVIDER="$RESOLVED_PROVIDER" DETAIL_FILE="$DETAIL_FILE" \
+              node .workflows-control-plane/scripts/pr-autofix.mjs --comment)"
+            gh pr comment "$PR_NUMBER" --repo "$TARGET_REPO" --body "$COMMENT_BODY"
+            if [ "$ATTEMPT" -ge "$MAX_ATTEMPTS" ]; then
+              gh pr edit "$PR_NUMBER" --repo "$TARGET_REPO" --add-label "agent-blocked" || true
+            fi
+            exit 1
+          fi

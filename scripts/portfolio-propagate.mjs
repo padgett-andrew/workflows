@@ -167,10 +167,9 @@ export function buildFleetPrBody(plan, { usedAgentFallback = false, verifyPassed
   if (!usedAgentFallback && verifyPassed) {
     lines.push("- Result: Passed deterministically (zero LLM fallback invoked).");
   } else {
-    const msg =
-      usedAgentFallback && verifyPassed
-        ? "Deterministic verify failed; headless agent fallback repaired the regression and verify passed."
-        : "Verification failed after upgrade attempt.";
+    const msg = verifyPassed
+      ? "Deterministic verify failed; headless agent fallback repaired the regression and verify passed."
+      : "Verification failed after upgrade attempt.";
     lines.push(
       `- Result: ${msg}`,
       "- Review policy: Flagged with `agent-review`; auto-merge disabled."
@@ -180,13 +179,9 @@ export function buildFleetPrBody(plan, { usedAgentFallback = false, verifyPassed
 }
 
 function buildRegressionRepairPrompt(plan, verifyOutput) {
-  const summary = plan.packageBumps.map((b) => `${b.packageName}@${b.targetTag}`).join(", ");
-  const nodePart = plan.nodeBump ? ` and Node ${plan.nodeBump.targetMajor}` : "";
-  return [
-    `Fix the upgrade regression from bumping ${summary || "fleet standards"}${nodePart} in ${plan.owner}/${plan.repo}.`,
-    "Stay strictly scoped to compatibility with the bumped dependencies/standards. Do NOT modify .github/workflows/** or .githooks/**.",
-    `Verification command \`${plan.verifyCommand}\` failed with:\n\`\`\`\n${tailLines(verifyOutput, 120)}\n\`\`\``,
-  ].join("\n");
+  const pkg = plan.packageBumps.map((b) => `${b.packageName}@${b.targetTag}`).join(", ");
+  const target = `${pkg || "fleet standards"}${plan.nodeBump ? ` + Node ${plan.nodeBump.targetMajor}` : ""}`;
+  return `Fix the upgrade regression from bumping ${target} in ${plan.owner}/${plan.repo}.\nStay strictly scoped to dependency compatibility. Do NOT modify .github/workflows/** or .githooks/**.\n\`${plan.verifyCommand}\` failed:\n\`\`\`\n${tailLines(verifyOutput, 120)}\n\`\`\``;
 }
 
 const readJson = (p) => (fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, "utf8")) : null);
@@ -217,6 +212,10 @@ export function createDefaultClient(exec = execText) {
       for (const dir of packageDirs) {
         const cwd = dir === "." ? repoDir : path.join(repoDir, dir);
         exec("npm", ["install", "--no-audit", "--no-fund", "--allow-git=all"], { cwd });
+        const hasAssets = Boolean(
+          readJson(path.join(cwd, "package.json"))?.scripts?.["build:assets"]
+        );
+        if (hasAssets) exec("npm", ["run", "build:assets"], { cwd });
       }
     },
     runVerify(cwd, verifyCommand) {
