@@ -104,7 +104,7 @@ export function extractHealthEndpoints(manifest) {
     if (!repo.health) continue;
     const entries = Array.isArray(repo.health) ? repo.health : [repo.health];
     for (const entry of entries) {
-      if (!entry?.url) continue;
+      if (!entry?.url || entry.enabled === false) continue;
       endpoints.push({
         name: entry.name || repo.name,
         url: entry.url,

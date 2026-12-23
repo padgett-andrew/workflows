@@ -278,7 +278,8 @@ describe("shared config presets & package manifest", () => {
     assert.equal(manifest.repos.length, 10);
     assert.equal(manifest.repos.find((r) => r.name === "kantorei")?.usesDesign, true);
     assert.deepEqual(manifest.repos.find((r) => r.name === "kantorei")?.health, {
-      url: "https://kantorei.net/api/health",
+      url: "https://kantoreimn.org/api/health",
+      enabled: false,
       expectedJsonField: "status",
       expectedJsonValues: "ok,healthy",
     });
@@ -287,20 +288,33 @@ describe("shared config presets & package manifest", () => {
     const endpoints = extractHealthEndpoints(manifest);
     assert.deepEqual(
       endpoints.map((e) => e.name),
-      ["apadgett-com", "personal-finance", "weather", "macros-web", "macros-api", "kantorei"]
+      ["apadgett-com", "personal-finance", "weather", "macros-web", "macros-api"]
     );
     assert.equal(
       endpoints.find((e) => e.name === "personal-finance")?.url,
       "https://finance.apadgett.com/health?db=1"
     );
     assert.equal(
-      endpoints.find((e) => e.name === "kantorei")?.url,
-      "https://kantorei.net/api/health"
-    );
-    assert.equal(
       endpoints.find((e) => e.name === "macros-web")?.url,
       "https://macros.apadgett.com/"
     );
+
+    const reenabled = extractHealthEndpoints({
+      repos: [
+        {
+          name: "kantorei",
+          health: { ...manifest.repos.find((r) => r.name === "kantorei").health, enabled: true },
+        },
+      ],
+    });
+    assert.deepEqual(reenabled, [
+      {
+        name: "kantorei",
+        url: "https://kantoreimn.org/api/health",
+        expected_json_field: "status",
+        expected_json_values: "ok,healthy",
+      },
+    ]);
 
     assert.equal(extractTag("github:padgett-andrew/workflows#v2.2.1"), "v2.2.1");
     assert.deepEqual(
