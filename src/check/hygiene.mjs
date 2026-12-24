@@ -185,56 +185,73 @@ function checkNodeDockerParity(cwd, config, issues, explicit) {
   return checked;
 }
 
+function hasGitDependency(pkg) {
+  const depMaps = [pkg.dependencies, pkg.devDependencies, pkg.optionalDependencies];
+  return depMaps.some(
+    (deps) =>
+      deps &&
+      typeof deps === "object" &&
+      Object.values(deps).some((v) => typeof v === "string" && /^(?:github:|git\+)/.test(v))
+  );
+}
+
+function checkSinglePackageNpmrc(cwd, dir, issues) {
+  const pkgRel = dir === "." ? "package.json" : toPosix(path.join(dir, "package.json"));
+  const pkgAbs = path.join(cwd, pkgRel);
+  if (!fs.existsSync(pkgAbs)) return 0;
+
+  let pkg;
+  try {
+    pkg = JSON.parse(fs.readFileSync(pkgAbs, "utf8"));
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    issues.push(
+      createIssue({
+        ruleId: "HYGIENE_INVALID_PACKAGE_JSON",
+        severity: "error",
+        file: pkgRel,
+        line: 1,
+        what: `Could not parse ${pkgRel} (${msg})`,
+        why: "Invalid package.json breaks dependency and .npmrc hygiene verification",
+        fix: `Fix the JSON syntax error in ${pkgRel} and re-run padgett-check.`,
+      })
+    );
+    return 1;
+  }
+
+  if (!hasGitDependency(pkg)) return 0;
+
+  const candidates = [
+    path.join(cwd, dir === "." ? ".npmrc" : path.join(dir, ".npmrc")),
+    path.join(cwd, ".npmrc"),
+  ];
+  const hasSetting = candidates.some(
+    (p) => fs.existsSync(p) && /^\s*allow-git\s*=\s*root\b/m.test(fs.readFileSync(p, "utf8"))
+  );
+  if (!hasSetting) {
+    const npmrcRel = dir === "." ? ".npmrc" : toPosix(path.join(dir, ".npmrc"));
+    issues.push(
+      createIssue({
+        ruleId: "HYGIENE_NPMRC_ALLOW_GIT",
+        severity: "error",
+        file: npmrcRel,
+        line: 1,
+        what: `${pkgRel} declares github:/git+ dependencies without 'allow-git=root' in ${npmrcRel}`,
+        why: "npm 12+ on Node 24 blocks GitHub-tagged installs unless allow-git=root is configured",
+        fix: `Add 'allow-git=root' to ${npmrcRel}.`,
+      })
+    );
+  }
+  return 1;
+}
+
 function checkNpmrcAllowGit(cwd, config, issues) {
   if (config.requireNpmrcAllowGit === false) return 0;
   const dirs = config.packageDirs?.length > 0 ? config.packageDirs : ["."];
   let checked = 0;
-
   for (const dir of dirs) {
-    const pkgRel = dir === "." ? "package.json" : toPosix(path.join(dir, "package.json"));
-    const pkgAbs = path.join(cwd, pkgRel);
-    if (!fs.existsSync(pkgAbs)) continue;
-
-    let pkg;
-    try {
-      pkg = JSON.parse(fs.readFileSync(pkgAbs, "utf8"));
-    } catch {
-      continue;
-    }
-
-    const depMaps = [pkg.dependencies, pkg.devDependencies, pkg.optionalDependencies];
-    const hasGitDep = depMaps.some(
-      (deps) =>
-        deps &&
-        typeof deps === "object" &&
-        Object.values(deps).some((v) => typeof v === "string" && /^(?:github:|git\+)/.test(v))
-    );
-    if (!hasGitDep) continue;
-
-    checked += 1;
-    const candidates = [
-      path.join(cwd, dir === "." ? ".npmrc" : path.join(dir, ".npmrc")),
-      path.join(cwd, ".npmrc"),
-    ];
-    const hasSetting = candidates.some(
-      (p) => fs.existsSync(p) && /^\s*allow-git\s*=\s*root\b/m.test(fs.readFileSync(p, "utf8"))
-    );
-    if (!hasSetting) {
-      const npmrcRel = dir === "." ? ".npmrc" : toPosix(path.join(dir, ".npmrc"));
-      issues.push(
-        createIssue({
-          ruleId: "HYGIENE_NPMRC_ALLOW_GIT",
-          severity: "error",
-          file: npmrcRel,
-          line: 1,
-          what: `${pkgRel} declares github:/git+ dependencies without 'allow-git=root' in ${npmrcRel}`,
-          why: "npm 12+ on Node 24 blocks GitHub-tagged installs unless allow-git=root is configured",
-          fix: `Add 'allow-git=root' to ${npmrcRel}.`,
-        })
-      );
-    }
+    checked += checkSinglePackageNpmrc(cwd, dir, issues);
   }
-
   return checked;
 }
 
@@ -266,7 +283,20 @@ function checkThemeInitSync(cwd, config, issues) {
     return 1;
   }
 
-  if (!fs.existsSync(sourceAbs)) return 0;
+  if (!fs.existsSync(sourceAbs)) {
+    issues.push(
+      createIssue({
+        ruleId: "HYGIENE_THEME_INIT_SOURCE_MISSING",
+        severity: "error",
+        file: sourceRel,
+        line: 1,
+        what: `Configured theme-init source "${sourceRel}" does not exist`,
+        why: "A missing theme-init source turns strict-CSP parity verification into a silent no-op",
+        fix: `Run 'npm ci' to restore ${sourceRel}, or update hygiene.themeInitSync.source in standards.json.`,
+      })
+    );
+    return 1;
+  }
 
   const targetBuf = fs.readFileSync(targetAbs);
   const sourceBuf = fs.readFileSync(sourceAbs);

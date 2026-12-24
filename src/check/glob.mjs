@@ -74,7 +74,7 @@ export function matchesAnyGlob(relPath, compiledGlobs) {
   return compiledGlobs.some((re) => re.test(posix));
 }
 
-const DEFAULT_SKIP_DIRS = new Set([
+export const DEFAULT_SKIP_DIRS = new Set([
   ".git",
   "node_modules",
   "dist",
@@ -83,6 +83,7 @@ const DEFAULT_SKIP_DIRS = new Set([
   "vendor",
   "__pycache__",
   ".venv",
+  "target",
 ]);
 
 export function walkDir(absDir, cwd, results = [], skipDirs = DEFAULT_SKIP_DIRS) {

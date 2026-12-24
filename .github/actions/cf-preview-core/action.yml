@@ -98,80 +98,25 @@ runs:
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       env:
+        ACTION_PATH: ${{ github.action_path }}
         BUILD_ENV_JSON: ${{ inputs.build-env-json }}
       run: |
         set -euo pipefail
-        node <<'EOF'
-          const crypto = require("node:crypto");
-          const fs = require("node:fs");
-          const envFile = process.env.GITHUB_ENV;
-          const validKey = /^[A-Za-z_][A-Za-z0-9_]*$/;
-          const blocked = new Set([
-            "PATH",
-            "NODE_OPTIONS",
-            "LD_PRELOAD",
-            "LD_LIBRARY_PATH",
-            "BASH_ENV",
-            "ENV",
-            "IFS",
-            "GITHUB_ENV",
-            "GITHUB_OUTPUT",
-            "GITHUB_PATH",
-          ]);
-          const raw = process.env.BUILD_ENV_JSON;
-          if (!raw) process.exit(0);
-          const obj = JSON.parse(raw);
-          if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
-            throw new Error("build-env-json must be a JSON object");
-          }
-          for (const [k, v] of Object.entries(obj)) {
-            if (!validKey.test(k) || blocked.has(k.toUpperCase())) {
-              throw new Error(`Refusing unsafe environment variable name: ${k}`);
-            }
-            if (v === undefined || v === null || v === "") continue;
-            const str = String(v);
-            const delimiter = `EOF_${crypto.randomBytes(16).toString("hex")}`;
-            fs.appendFileSync(envFile, `${k}<<${delimiter}\n${str}\n${delimiter}\n`);
-          }
-        EOF
+        node "${ACTION_PATH}/../../../scripts/cf-env-secrets.mjs" export-env
 
     - name: Build preview bundle
       if: steps.creds.outputs.configured == 'true' && inputs.build-command != ''
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       env:
+        ACTION_PATH: ${{ github.action_path }}
         CMD: ${{ inputs.build-command }}
         ASTRO_TELEMETRY_DISABLED: "1"
         CLOUDFLARE_ENV: ${{ inputs.wrangler-env }}
         BUILD_SECRETS_JSON: ${{ inputs.build-secrets-json }}
       run: |
         set -euo pipefail
-        node <<'EOF'
-          const { spawnSync } = require("node:child_process");
-          const validKey = /^[A-Za-z_][A-Za-z0-9_]*$/;
-          const blocked = new Set(["PATH", "NODE_OPTIONS", "LD_PRELOAD", "LD_LIBRARY_PATH", "BASH_ENV", "ENV", "IFS"]);
-          const buildEnv = { ...process.env };
-          delete buildEnv.BUILD_SECRETS_JSON;
-          if (process.env.BUILD_SECRETS_JSON) {
-            const obj = JSON.parse(process.env.BUILD_SECRETS_JSON);
-            for (const [k, v] of Object.entries(obj)) {
-              if (!validKey.test(k) || blocked.has(k.toUpperCase())) {
-                throw new Error(`Refusing unsafe build secret key: ${k}`);
-              }
-              if (v === undefined || v === null || v === "") continue;
-              const str = String(v);
-              for (const line of str.split(/\r?\n/)) {
-                if (line.length >= 4) console.log(`::add-mask::${line}`);
-              }
-              buildEnv[k] = str;
-            }
-          }
-          const res = spawnSync("bash", ["-euo", "pipefail", "-c", process.env.CMD], {
-            stdio: "inherit",
-            env: buildEnv,
-          });
-          process.exit(res.status ?? 1);
-        EOF
+        node "${ACTION_PATH}/../../../scripts/cf-env-secrets.mjs" run-with-secrets --secrets-env BUILD_SECRETS_JSON
 
     - name: Upload Cloudflare Worker preview version
       id: upload

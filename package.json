@@ -1,6 +1,6 @@
 {
   "name": "@apadgett/standards",
-  "version": "2.4.0",
+  "version": "2.5.0",
   "description": "Shared engineering standards, lint/typecheck/architecture presets, fitness CLI, and reusable GitHub Actions workflows for padgett-andrew repositories.",
   "type": "module",
   "private": false,
@@ -38,9 +38,7 @@
     },
     "./biome": "./configs/biome.base.json",
     "./biome-worker": "./configs/biome-worker.json",
-    "./tsconfig/base": "./configs/tsconfig.base.json",
     "./tsconfig/solid": "./configs/tsconfig.solid.json",
-    "./tsconfig/astro": "./configs/tsconfig.astro.json",
     "./eslint-solid": "./configs/eslint-solid.config.mjs",
     "./depcruise": "./configs/depcruise.base.cjs",
     "./check": "./src/check/index.mjs"

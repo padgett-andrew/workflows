@@ -94,19 +94,36 @@ runs:
         set -euo pipefail
         node "${ACTION_PATH}/../../../scripts/check-live-headers.mjs"
 
+    - name: Cache Playwright Chromium browser (standalone)
+      id: playwright-cache
+      if: inputs.playwright-command == ''
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/ms-playwright
+        key: ms-playwright-${{ runner.os }}-1.66.1
+
     - name: Install Playwright and axe-core audit tools
       if: inputs.playwright-command == ''
       shell: bash
       env:
         TOOLS_DIR: ${{ runner.temp }}/browser-verify-tools
+        PLAYWRIGHT_VERSION: "1.66.1"
+        AXE_PLAYWRIGHT_VERSION: "4.14.1"
+        CACHE_HIT: ${{ steps.playwright-cache.outputs.cache-hit }}
       run: |
         set -euo pipefail
         mkdir -p "$TOOLS_DIR"
         if [ ! -f "${TOOLS_DIR}/package.json" ]; then
           printf '{"private":true}\n' > "${TOOLS_DIR}/package.json"
         fi
-        npm --prefix "$TOOLS_DIR" install --no-audit --no-fund playwright@1 @axe-core/playwright@4
-        "${TOOLS_DIR}/node_modules/.bin/playwright" install --with-deps chromium
+        npm --prefix "$TOOLS_DIR" install --no-audit --no-fund --save-exact \
+          "playwright@${PLAYWRIGHT_VERSION}" \
+          "@axe-core/playwright@${AXE_PLAYWRIGHT_VERSION}"
+        if [ "$CACHE_HIT" = "true" ]; then
+          "${TOOLS_DIR}/node_modules/.bin/playwright" install-deps chromium
+        else
+          "${TOOLS_DIR}/node_modules/.bin/playwright" install --with-deps chromium
+        fi
 
     - name: Run Playwright + axe-core desktop & mobile audit
       if: inputs.playwright-command == ''
@@ -143,13 +160,27 @@ runs:
         CMD: ${{ inputs.install-command }}
       run: bash -euo pipefail -c "$CMD"
 
+    - name: Cache Playwright Chromium browser (custom)
+      id: playwright-custom-cache
+      if: inputs.playwright-command != ''
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/ms-playwright
+        key: ms-playwright-${{ runner.os }}-custom-${{ hashFiles('**/package-lock.json') }}
+
     - name: Install Playwright Chromium browser
       if: inputs.playwright-command != ''
       shell: bash
       working-directory: ${{ inputs.working-directory }}
+      env:
+        CACHE_HIT: ${{ steps.playwright-custom-cache.outputs.cache-hit }}
       run: |
         set -euo pipefail
-        npx --no-install playwright install --with-deps chromium
+        if [ "$CACHE_HIT" = "true" ]; then
+          npx --no-install playwright install-deps chromium
+        else
+          npx --no-install playwright install --with-deps chromium
+        fi
 
     - name: Run repository Playwright command
       if: inputs.playwright-command != ''

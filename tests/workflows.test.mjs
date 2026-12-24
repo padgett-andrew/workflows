@@ -18,6 +18,16 @@ function listYamlFiles(dir) {
   return results.sort();
 }
 
+function listAllRepoFiles(dir, results = []) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === ".git" || entry.name === "node_modules") continue;
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) listAllRepoFiles(full, results);
+    else if (entry.isFile()) results.push(full);
+  }
+  return results;
+}
+
 function extractWorkflowCallSection(yamlText, sectionName) {
   const lines = yamlText.split(/\r?\n/);
   const keys = [];
@@ -65,15 +75,15 @@ describe("GitHub Actions workflows & composite actions invariants", () => {
   const actionFiles = listYamlFiles(ACTIONS_DIR);
   const allYaml = [...workflowFiles, ...actionFiles];
 
-  it("includes every expected v2 reusable workflow and composite action, and removes dependabot.yml", () => {
+  it("includes every public v2 reusable workflow and composite action, and removes retired/private ops", () => {
     assert.equal(
       fs.existsSync(path.join(REPO_ROOT, ".github/dependabot.yml")),
       false,
       "Duplicate .github/dependabot.yml must not coexist with renovate.json"
     );
 
-    const wfNames = workflowFiles.map((f) => path.basename(f));
-    for (const expected of [
+    const wfNames = workflowFiles.map((f) => path.basename(f)).sort();
+    assert.deepEqual(wfNames, [
       "agent-router.yml",
       "agent-solve.yml",
       "ai-eval.yml",
@@ -86,27 +96,38 @@ describe("GitHub Actions workflows & composite actions invariants", () => {
       "go-verify.yml",
       "health-monitor.yml",
       "ops-verify.yml",
-      "portfolio-audit.yml",
-      "portfolio-health.yml",
-      "portfolio-propagate.yml",
-      "pr-autofix.yml",
-      "project-sync.yml",
       "python-verify.yml",
-    ]) {
-      assert.ok(wfNames.includes(expected), `Missing workflow ${expected}`);
-    }
+    ]);
 
-    const actionNames = actionFiles.map((f) => path.basename(path.dirname(f)));
-    for (const expected of [
+    const actionNames = actionFiles.map((f) => path.basename(path.dirname(f))).sort();
+    assert.deepEqual(actionNames, [
       "actionlint-scan",
       "agent-solve-core",
       "browser-verify-core",
+      "cf-deploy-core",
       "cf-preview-core",
-      "check-sizes",
       "gitleaks-scan",
       "go-verify-core",
-    ]) {
-      assert.ok(actionNames.includes(expected), `Missing composite action ${expected}`);
+    ]);
+  });
+
+  it("enforces strict public trust boundary (zero private fleet tokens or private fleet workflow files)", () => {
+    const forbiddenTokens = [
+      ["PORTFOLIO", "AUTOMATION", "TOKEN"].join("_"),
+      ["DOPPLER", "PORTFOLIO", "TOKEN"].join("_"),
+      ["PORTFOLIO", "AUDIT", "TOKEN"].join("_"),
+      ["PORTFOLIO", "PROJECT", "NUMBER"].join("_"),
+    ];
+    for (const file of listAllRepoFiles(REPO_ROOT)) {
+      const rel = path.relative(REPO_ROOT, file);
+      const text = fs.readFileSync(file, "utf8");
+      for (const token of forbiddenTokens) {
+        assert.equal(
+          text.includes(token),
+          false,
+          `Public repo file ${rel} must not contain ${token}`
+        );
+      }
     }
   });
 
@@ -143,11 +164,6 @@ describe("GitHub Actions workflows & composite actions invariants", () => {
       "docker-publish.yml",
       "go-verify.yml",
       "ops-verify.yml",
-      "portfolio-audit.yml",
-      "portfolio-health.yml",
-      "portfolio-propagate.yml",
-      "pr-autofix.yml",
-      "project-sync.yml",
       "python-verify.yml",
     ]) {
       const text = fs.readFileSync(path.join(WORKFLOWS_DIR, name), "utf8");
@@ -155,7 +171,7 @@ describe("GitHub Actions workflows & composite actions invariants", () => {
     }
   });
 
-  it("keeps cf-preview.yml and browser-verify.yml DRY via composite actions and exposes preview-url", () => {
+  it("keeps cf-preview.yml, cf-deploy.yml, and browser-verify.yml DRY via composite actions with pinned cached Playwright", () => {
     const preview = fs.readFileSync(path.join(WORKFLOWS_DIR, "cf-preview.yml"), "utf8");
     assert.ok(preview.includes("padgett-andrew/workflows/.github/actions/cf-preview-core@v2"));
     assert.equal(preview.includes("npx --no-install wrangler"), false);
@@ -175,6 +191,24 @@ describe("GitHub Actions workflows & composite actions invariants", () => {
     );
     assert.match(previewCore, /^outputs:\s*$/m);
     assert.match(previewCore, /value:\s*\$\{\{\s*steps\.upload\.outputs\.preview_url\s*\}\}/);
+    assert.ok(previewCore.includes("scripts/cf-env-secrets.mjs"));
+    assert.equal(previewCore.includes("node <<'EOF'"), false);
+
+    const deploy = fs.readFileSync(path.join(WORKFLOWS_DIR, "cf-deploy.yml"), "utf8");
+    assert.ok(deploy.includes("padgett-andrew/workflows/.github/actions/cf-deploy-core@v2"));
+    assert.equal(deploy.includes("node <<'EOF'"), false);
+    assert.match(
+      deploy,
+      /group: cf-deploy-\$\{\{ github\.repository \}\}-\$\{\{ inputs\.working-directory \}\}-\$\{\{ inputs\.environment \}\}/
+    );
+
+    const deployCore = fs.readFileSync(path.join(ACTIONS_DIR, "cf-deploy-core/action.yml"), "utf8");
+    assert.equal(deployCore.includes("node <<'EOF'"), false);
+    assert.ok(deployCore.includes("scripts/cf-env-secrets.mjs"));
+    assert.ok(deployCore.includes("--secrets-file"));
+    assert.ok(deployCore.includes("unset DEPLOY_SECRETS_JSON"));
+    assert.ok(deployCore.includes("unset DOPPLER_TOKEN"));
+    assert.ok(deployCore.includes("trap cleanup EXIT"));
 
     const browserVerify = fs.readFileSync(path.join(WORKFLOWS_DIR, "browser-verify.yml"), "utf8");
     assert.ok(
@@ -187,33 +221,15 @@ describe("GitHub Actions workflows & composite actions invariants", () => {
     assert.ok(browserCore.includes("scripts/check-live-headers.mjs"));
     assert.ok(browserCore.includes("scripts/run-browser-audit.mjs"));
     assert.equal(browserCore.includes("init -y"), false);
+    assert.equal(browserCore.includes("playwright@1"), false);
+    assert.match(browserCore, /PLAYWRIGHT_VERSION:\s*"\d+\.\d+\.\d+"/);
+    assert.match(browserCore, /AXE_PLAYWRIGHT_VERSION:\s*"\d+\.\d+\.\d+"/);
+    assert.match(browserCore, /actions\/cache@[0-9a-f]{40}\s+#\s*v\d+/);
+    assert.ok(browserCore.includes("~/.cache/ms-playwright"));
     assert.match(browserCore, /printf '\{"private":true\}\\n' > "\$\{TOOLS_DIR\}\/package\.json"/);
-
-    const checkSizes = fs.readFileSync(path.join(ACTIONS_DIR, "check-sizes/action.yml"), "utf8");
-    assert.ok(checkSizes.includes("bin/padgett-check.mjs"));
   });
 
-  it("hardens cf-deploy.yml, docker-publish.yml, go-verify.yml, ops-verify.yml, health-monitor.yml, portfolio-health.yml, and portfolio-audit.yml", () => {
-    const deploy = fs.readFileSync(path.join(WORKFLOWS_DIR, "cf-deploy.yml"), "utf8");
-    assert.ok(deploy.includes('crypto.randomBytes(16).toString("hex")'));
-    assert.ok(deploy.includes("str.split(/\\r?\\n/)"));
-    assert.ok(deploy.includes("--secrets-file"));
-    assert.ok(deploy.includes("pre-deploy-command"));
-    assert.ok(deploy.includes("DEPLOY_SECRETS_JSON"));
-    assert.ok(deploy.includes("unset DEPLOY_SECRETS_JSON"));
-    assert.ok(deploy.includes("DOPPLER_TOKEN"));
-    assert.ok(deploy.includes("unset DOPPLER_TOKEN"));
-    assert.ok(deploy.includes("doppler-exclude-keys:"));
-    assert.ok(deploy.includes("AbortSignal.timeout(15000)"));
-    assert.ok(deploy.includes("refusing to deploy to avoid clearing live Worker secrets"));
-    assert.ok(deploy.includes("trap cleanup EXIT"));
-    assert.ok(deploy.includes("sync-secrets:"));
-    assert.ok(deploy.includes("wrangler-config:"));
-    assert.match(
-      deploy,
-      /group: cf-deploy-\$\{\{ github\.repository \}\}-\$\{\{ inputs\.working-directory \}\}-\$\{\{ inputs\.environment \}\}/
-    );
-
+  it("hardens docker-publish.yml, go-verify.yml, ops-verify.yml, and health-monitor.yml", () => {
     const dockerPub = fs.readFileSync(path.join(WORKFLOWS_DIR, "docker-publish.yml"), "utf8");
     const qemuIdx = dockerPub.indexOf("docker/setup-qemu-action@");
     const buildxIdx = dockerPub.indexOf("docker/setup-buildx-action@");
@@ -245,21 +261,6 @@ describe("GitHub Actions workflows & composite actions invariants", () => {
     assert.ok(healthMonitor.includes("ALERT_WEBHOOK_URL"));
     assert.ok(healthMonitor.includes("ALERT_WEBHOOK_TOKEN"));
     assert.match(healthMonitor, /if:\s*failure\(\)/);
-
-    const portfolioHealth = fs.readFileSync(
-      path.join(WORKFLOWS_DIR, "portfolio-health.yml"),
-      "utf8"
-    );
-    assert.equal(
-      /https:\/\//.test(portfolioHealth),
-      false,
-      "portfolio-health.yml must drive endpoints from configs/portfolio.json rather than hardcoding URLs"
-    );
-    assert.ok(portfolioHealth.includes("--health-matrix configs/portfolio.json"));
-    assert.ok(portfolioHealth.includes("ALERT_WEBHOOK_URL"));
-
-    const portfolioAudit = fs.readFileSync(path.join(WORKFLOWS_DIR, "portfolio-audit.yml"), "utf8");
-    assert.ok(portfolioAudit.includes("gh issue close"));
   });
 
   it("preserves backward-compatible v2 workflow_call input/secret/output contracts", () => {

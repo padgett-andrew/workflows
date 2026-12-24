@@ -7,7 +7,8 @@ const USES_LINE_REGEX = /^\s*(?:-\s+)?uses:\s*["']?([^\s#"']+)["']?(.*)$/;
 const PIN_COMMENT_REGEX = /#\s*v\d+(?:\.\d+)*/;
 const SHA_PIN_REGEX = /@[0-9a-f]{40}$/;
 const UNSAFE_EXPR_REGEX = /\$\{\{([\s\S]*?)\}\}/g;
-const DANGEROUS_CONTEXT_REGEX = /\b(?:github\.event\.|inputs\.)/;
+const DANGEROUS_CONTEXT_REGEX = /\b(?:github\.event\.|github\.head_ref\b|inputs\.)/;
+const WRITE_ALL_PERMISSIONS_REGEX = /^\s*permissions:\s*["']?write-all["']?(?:\s+#.*)?$/i;
 
 function listYamlFiles(absDir, cwd) {
   if (!fs.existsSync(absDir) || !fs.statSync(absDir).isDirectory()) return [];
@@ -117,7 +118,7 @@ function flagUnsafeExpressions(rel, lineNum, text, issues) {
         file: rel,
         line: lineNum,
         what: `Raw expression "\${{ ${expr.trim()} }}" interpolated inside a run: script`,
-        why: "Interpolating github.event.* or inputs.* directly into shell commands risks script injection",
+        why: "Interpolating github.event.*, github.head_ref, or inputs.* directly into shell commands risks script injection",
         fix: `Pass "\${{ ${expr.trim()} }}" through a step env: variable and reference it quoted in ${rel}:${lineNum}.`,
       })
     );
@@ -237,6 +238,19 @@ function auditYamlFile(file, isWorkflow, config, issues) {
           what: "Workflow references secrets.* directly inside an if: expression",
           why: "GitHub Actions rejects or leaks secret presence inside job/step if: conditions",
           fix: `Pass the secret via env: and guard inside the run: shell step at ${file.rel}:${idx + 1}.`,
+        })
+      );
+    }
+    if (isWorkflow && !/^\s*#/.test(line) && WRITE_ALL_PERMISSIONS_REGEX.test(line)) {
+      issues.push(
+        createIssue({
+          ruleId: "WORKFLOW_WRITE_ALL_PERMISSIONS",
+          severity: "error",
+          file: file.rel,
+          line: idx + 1,
+          what: "Workflow grants overly broad 'permissions: write-all'",
+          why: "write-all grants every GITHUB_TOKEN scope instead of least-privilege access",
+          fix: `Replace 'permissions: write-all' at ${file.rel}:${idx + 1} with explicit minimal scopes (e.g. 'contents: read').`,
         })
       );
     }
