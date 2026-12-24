@@ -47,10 +47,11 @@ describe("sync-portfolio-secrets.mjs — least-privilege planning & execution", 
       "secret:AGENT_GH_TOKEN",
       "secret:GEMINI_API_KEY",
       "secret:PORTFOLIO_AUTOMATION_TOKEN",
+      "variable:CLOUDFLARE_ACCOUNT_ID",
       "variable:PORTFOLIO_PROJECT_NUMBER",
     ]);
 
-    // Never sync PORTFOLIO_AUDIT_TOKEN to consumer repos or CLOUDFLARE_ACCOUNT_ID as a secret
+    // Never sync PORTFOLIO_AUDIT_TOKEN to consumer repos or CLOUDFLARE_ACCOUNT_ID to non-CF repos
     assert.equal(
       operations.some(
         (o) => o.key === "PORTFOLIO_AUDIT_TOKEN" && o.repo !== "padgett-andrew/workflows"
@@ -58,9 +59,33 @@ describe("sync-portfolio-secrets.mjs — least-privilege planning & execution", 
       false
     );
     assert.equal(
-      operations.some((o) => o.key === "CLOUDFLARE_ACCOUNT_ID"),
+      operations.some(
+        (o) =>
+          o.key === "CLOUDFLARE_ACCOUNT_ID" &&
+          (o.kind !== "variable" || o.repo === "padgett-andrew/decision-lab")
+      ),
       false
     );
+  });
+
+  it("syncs CLOUDFLARE_API_TOKEN strictly to the 5 Cloudflare (-cf) repos when present", () => {
+    const manifest = loadPortfolioManifest();
+    const { operations } = planPortfolioSync({
+      manifest,
+      dopplerSecrets: {
+        ...MOCK_DOPPLER_SECRETS,
+        CLOUDFLARE_API_TOKEN: "cf_deploy_tok",
+      },
+      keyFilter: "CLOUDFLARE_API_TOKEN",
+    });
+
+    assert.deepEqual(operations.map((o) => `${o.kind}:${o.repo}`).sort(), [
+      "secret:padgett-andrew/apadgett-com",
+      "secret:padgett-andrew/kantorei",
+      "secret:padgett-andrew/macros",
+      "secret:padgett-andrew/personal-finance",
+      "secret:padgett-andrew/weather",
+    ]);
   });
 
   it("includes optional provider keys when set and supports --repo and --key filters", () => {
