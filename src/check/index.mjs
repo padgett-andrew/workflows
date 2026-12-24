@@ -2,7 +2,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { DEFAULT_CONFIG, loadConfig, mergeConfig, validateConfig } from "./config.mjs";
 import { checkDocs } from "./docs.mjs";
-import { createIssue, formatGithubAnnotation, formatIssue, summarizeResults } from "./format.mjs";
+import {
+  createIssue,
+  DEFAULT_WARNING_COLLAPSE_LIMIT,
+  formatGithubAnnotation,
+  formatIssue,
+  formatIssuesForDisplay,
+  summarizeResults,
+} from "./format.mjs";
 import { checkHygiene } from "./hygiene.mjs";
 import { checkMigrations, maskSqlCommentsAndStrings } from "./migrations.mjs";
 import { countLogicalLines, measureFileLines, stripRustInlineTests } from "./size-metrics.mjs";
@@ -91,8 +98,10 @@ export {
   countLogicalLines,
   createIssue,
   DEFAULT_CONFIG,
+  DEFAULT_WARNING_COLLAPSE_LIMIT,
   formatGithubAnnotation,
   formatIssue,
+  formatIssuesForDisplay,
   loadConfig,
   maskSqlCommentsAndStrings,
   measureFileLines,

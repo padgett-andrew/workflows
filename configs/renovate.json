@@ -24,7 +24,7 @@
     },
     {
       "description": "Group internal @apadgett GitHub-tagged packages together with immediate updates",
-      "matchPackageNames": ["@apadgett/design", "@apadgett/standards"],
+      "matchPackageNames": ["@apadgett/design", "@apadgett/standards", "@apadgett/decision-engine"],
       "groupName": "padgett internal packages",
       "minimumReleaseAge": null,
       "schedule": ["at any time"]
@@ -35,6 +35,7 @@
       "excludePackageNames": [
         "@apadgett/design",
         "@apadgett/standards",
+        "@apadgett/decision-engine",
         "/^padgett-andrew\\/workflows(\\/|$)/"
       ],
       "groupName": "{{manager}} minor & patch updates"
@@ -46,33 +47,6 @@
     }
   ],
   "customManagers": [
-    {
-      "customType": "regex",
-      "description": "Track pinned gitleaks CLI version in composite actions",
-      "managerFilePatterns": ["/(^|/)\\.github/actions/gitleaks-scan/action\\.yml$/"],
-      "matchStrings": ["GITLEAKS_VERSION=\"(?<currentValue>[^\"]+)\""],
-      "datasourceTemplate": "github-releases",
-      "depNameTemplate": "gitleaks/gitleaks",
-      "extractVersionTemplate": "^v(?<version>.*)$"
-    },
-    {
-      "customType": "regex",
-      "description": "Track pinned actionlint CLI version in composite actions and workflows",
-      "managerFilePatterns": ["/(^|/)\\.github/(actions|workflows)/.+\\.ya?ml$/"],
-      "matchStrings": ["ACTIONLINT_VERSION=\"(?<currentValue>[^\"]+)\""],
-      "datasourceTemplate": "github-releases",
-      "depNameTemplate": "rhysd/actionlint",
-      "extractVersionTemplate": "^v(?<version>.*)$"
-    },
-    {
-      "customType": "regex",
-      "description": "Track pinned shfmt CLI version in ops-verify workflow",
-      "managerFilePatterns": ["/(^|/)\\.github/workflows/ops-verify\\.yml$/"],
-      "matchStrings": ["SHFMT_VERSION=\"(?<currentValue>[^\"]+)\""],
-      "datasourceTemplate": "github-releases",
-      "depNameTemplate": "mvdan/sh",
-      "extractVersionTemplate": "^v(?<version>.*)$"
-    },
     {
       "customType": "regex",
       "description": "Track pinned golangci-lint default version in Go verification workflows and actions",

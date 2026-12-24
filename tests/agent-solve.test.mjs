@@ -319,7 +319,7 @@ describe("run-headless-agent: provider resolution, commands, and forbidden-path 
     ]);
   });
 
-  it("installs selected CLI into isolated temp toolsDir without touching repo node_modules", () => {
+  it("installs exact pinned CLI version into isolated temp toolsDir and fails cleanly on install errors", () => {
     const tmp = makeTempDir("agent-tools-test-");
     try {
       const calls = [];
@@ -335,19 +335,41 @@ describe("run-headless-agent: provider resolution, commands, and forbidden-path 
       assert.equal(binDir, path.join(tmp, "node_modules", ".bin"));
       assert.equal(calls.length, 1);
       assert.equal(calls[0].cmd, "npm");
-      assert.deepEqual(calls[0].args, [
+      assert.deepEqual(calls[0].args.slice(0, 6), [
         "--prefix",
         tmp,
         "install",
         "--no-audit",
         "--no-fund",
-        "@anthropic-ai/claude-code",
+        "--save-exact",
       ]);
+      assert.match(calls[0].args[6], /^@anthropic-ai\/claude-code@\d+\.\d+\.\d+$/);
+      assert.equal(calls[0].args[6].includes("@latest"), false);
       assert.equal(fs.readFileSync(path.join(tmp, "package.json"), "utf8"), '{"private":true}\n');
 
       // Second call skips npm install when binary is already present.
       ensureProviderInstalled("claude", { toolsDir: tmp, runCommand: fakeRun });
       assert.equal(calls.length, 1);
+
+      // Clean error when npm install fails
+      assert.throws(
+        () =>
+          ensureProviderInstalled("codex", {
+            toolsDir: tmp,
+            runCommand: () => {
+              const err = new Error("exit 1");
+              err.stderr = "E404 Not Found";
+              throw err;
+            },
+          }),
+        /Failed to install pinned agent CLI @openai\/codex@\d+\.\d+\.\d+: E404 Not Found/
+      );
+
+      // Clean error when npm succeeds but binary is missing
+      assert.throws(
+        () => ensureProviderInstalled("gemini", { toolsDir: tmp, runCommand: () => "" }),
+        /expected binary "gemini" was not found/
+      );
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
@@ -636,7 +658,7 @@ describe("agent-solve workflow & composite action invariants", () => {
       act.includes("astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2")
     );
     assert.ok(act.includes("ALLOWED_ACTORS:"));
-    assert.ok(act.includes("sync-project-status.mjs"));
+    assert.equal(act.includes("sync-project-status.mjs"), false);
     assert.ok(
       act.includes('if [ "$ALLOW_AUTOMERGE" = "true" ] && [ "$AUTOMERGE_SAFE" = "true" ];')
     );

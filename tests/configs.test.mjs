@@ -6,15 +6,6 @@ import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { createSolidEslintConfig } from "../configs/eslint-solid.config.mjs";
-import {
-  auditRepo,
-  extractHealthEndpoints,
-  extractTag,
-  extractWorkflowRefs,
-  formatAuditMarkdown,
-  readPackageDepTags,
-  resolveNodeVersionPaths,
-} from "../scripts/portfolio-audit.mjs";
 import { runChecks } from "../src/check/index.mjs";
 
 const require = createRequire(import.meta.url);
@@ -23,7 +14,7 @@ const { createDepcruiseConfig } = require("../configs/depcruise.base.cjs");
 const REPO_ROOT = path.resolve(".");
 
 describe("shared config presets & package manifest", () => {
-  it("parses all JSON presets cleanly and aligns versions across package.json, portfolio.json, and .node-version", () => {
+  it("parses all JSON presets cleanly, aligns package version 2.5.0, and confirms retired/dead presets are absent", () => {
     const jsonFiles = [
       "package.json",
       "biome-manifest.json",
@@ -31,29 +22,42 @@ describe("shared config presets & package manifest", () => {
       "standards.json",
       "configs/biome.base.json",
       "configs/biome-worker.json",
-      "configs/tsconfig.base.json",
       "configs/tsconfig.solid.json",
-      "configs/tsconfig.astro.json",
       "configs/renovate.json",
-      "configs/portfolio.json",
     ];
     for (const rel of jsonFiles) {
       const parsed = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, rel), "utf8"));
       assert.equal(typeof parsed, "object", `${rel} must be a JSON object`);
     }
 
-    const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"));
-    const portfolio = JSON.parse(
-      fs.readFileSync(path.join(REPO_ROOT, "configs/portfolio.json"), "utf8")
+    for (const removed of [
+      "configs/portfolio.json",
+      "configs/tsconfig.base.json",
+      "configs/tsconfig.astro.json",
+      "configs/clippy.base.toml",
+      "configs/ruff.base.toml",
+      "configs/golangci.base.yml",
+    ]) {
+      assert.equal(
+        fs.existsSync(path.join(REPO_ROOT, removed)),
+        false,
+        `${removed} should be removed from public workflows`
+      );
+    }
+
+    const solidTsconfig = JSON.parse(
+      fs.readFileSync(path.join(REPO_ROOT, "configs/tsconfig.solid.json"), "utf8")
     );
+    assert.equal(solidTsconfig.extends, undefined, "tsconfig.solid.json must be self-contained");
+    assert.equal(solidTsconfig.compilerOptions.strict, true);
+    assert.equal(solidTsconfig.compilerOptions.jsxImportSource, "@solidjs/web");
+
+    const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"));
     const nodeVersion = fs.readFileSync(path.join(REPO_ROOT, ".node-version"), "utf8").trim();
 
-    assert.equal(pkg.version, "2.4.0");
+    assert.equal(pkg.version, "2.5.0");
+    assert.equal(nodeVersion, "24");
     assert.ok(pkg.files.includes("skills"), "package.json#files must include skills");
-    assert.equal(portfolio.expectedStandardsTag, `v${pkg.version}`);
-    assert.equal(portfolio.expectedNodeMajor, nodeVersion);
-    assert.equal(portfolio.expectedDesignTag, "v1.7.0");
-    assert.equal(portfolio.expectedDecisionEngineTag, "engine-v1.1.0");
     assert.match(pkg.peerDependencies["dependency-cruiser"], /\^18\.0\.0/);
   });
 
@@ -71,6 +75,9 @@ describe("shared config presets & package manifest", () => {
     assert.equal(pkg.exports["."].biome, "./biome-manifest.json");
     assert.equal(pkg.exports["./biome"], "./configs/biome.base.json");
     assert.equal(pkg.exports["./biome-worker"], "./configs/biome-worker.json");
+    assert.equal(pkg.exports["./tsconfig/solid"], "./configs/tsconfig.solid.json");
+    assert.equal(pkg.exports["./tsconfig/base"], undefined);
+    assert.equal(pkg.exports["./tsconfig/astro"], undefined);
 
     for (const [subpath, target] of Object.entries(pkg.exports)) {
       const targets = typeof target === "string" ? [target] : Object.values(target);
@@ -123,7 +130,7 @@ describe("shared config presets & package manifest", () => {
     assert.ok(biomeWorker.overrides[0].includes.includes("src/node/**"));
   });
 
-  it("configures Renovate to exempt padgett-andrew/workflows from digest pinning and track pinned tools", () => {
+  it("configures Renovate to track @apadgett/decision-engine, exempt workflows from digest pinning, and omit SHA256-breaking regex managers", () => {
     const renovate = JSON.parse(
       fs.readFileSync(path.join(REPO_ROOT, "configs/renovate.json"), "utf8")
     );
@@ -138,22 +145,39 @@ describe("shared config presets & package manifest", () => {
     assert.ok(wfRule, "configs/renovate.json must disable pinDigests for padgett-andrew/workflows");
     assert.equal(wfRule.minimumReleaseAge, null);
 
-    assert.ok(Array.isArray(renovate.customManagers) && renovate.customManagers.length >= 4);
-    const trackedDeps = new Set(renovate.customManagers.map((m) => m.depNameTemplate));
-    for (const dep of [
-      "gitleaks/gitleaks",
-      "rhysd/actionlint",
-      "golangci/golangci-lint",
-      "@biomejs/biome",
+    const internalRule = renovate.packageRules.find(
+      (r) => r.groupName === "padgett internal packages"
+    );
+    assert.ok(internalRule, "Missing internal package group rule");
+    for (const pkgName of [
+      "@apadgett/design",
+      "@apadgett/standards",
+      "@apadgett/decision-engine",
     ]) {
-      assert.ok(trackedDeps.has(dep), `Renovate customManagers should track ${dep}`);
+      assert.ok(
+        internalRule.matchPackageNames.includes(pkgName),
+        `Internal group must include ${pkgName}`
+      );
     }
 
-    // Verify customManager regexes compile and match actual repo files
+    const minorPatchRule = renovate.packageRules.find(
+      (r) => r.groupName === "{{manager}} minor & patch updates"
+    );
+    assert.ok(
+      minorPatchRule?.excludePackageNames?.includes("@apadgett/decision-engine"),
+      "Routine minor/patch group must exclude @apadgett/decision-engine"
+    );
+
+    const trackedDeps = new Set(renovate.customManagers.map((m) => m.depNameTemplate));
+    for (const broken of ["gitleaks/gitleaks", "rhysd/actionlint", "mvdan/sh"]) {
+      assert.equal(
+        trackedDeps.has(broken),
+        false,
+        `Renovate customManagers must not regex-bump SHA256-verified tool ${broken}`
+      );
+    }
+
     const samples = [
-      ["gitleaks/gitleaks", ".github/actions/gitleaks-scan/action.yml"],
-      ["rhysd/actionlint", ".github/actions/actionlint-scan/action.yml"],
-      ["mvdan/sh", ".github/workflows/ops-verify.yml"],
       ["golangci/golangci-lint", ".github/workflows/go-verify.yml"],
       ["@biomejs/biome", "configs/biome.base.json"],
     ];
@@ -166,29 +190,11 @@ describe("shared config presets & package manifest", () => {
     }
   });
 
-  it("aligns gitleaks, golangci, ruff reference configs and ensures templates/ARCHITECTURE.md passes docs check", () => {
+  it("aligns gitleaks config and ensures templates/ARCHITECTURE.md passes docs check", () => {
     const gitleaks = fs.readFileSync(path.join(REPO_ROOT, "configs/gitleaks.toml"), "utf8");
     assert.match(gitleaks, /\\\.env\\\.\(example\|template\|sample\)/);
     assert.match(gitleaks, /\\\.dev\\\.vars\\\.\(example\|template\|sample\)/);
 
-    const golangci = fs.readFileSync(path.join(REPO_ROOT, "configs/golangci.base.yml"), "utf8");
-    assert.match(golangci, /lines:\s*120/);
-    assert.match(golangci, /statements:\s*60/);
-    assert.match(golangci, /min-complexity:\s*4/);
-
-    const ruff = fs.readFileSync(path.join(REPO_ROOT, "configs/ruff.base.toml"), "utf8");
-    assert.match(ruff, /line-length\s*=\s*115/);
-    assert.match(ruff, /"PLR0911"/);
-    assert.match(ruff, /max-args\s*=\s*8/);
-    assert.match(ruff, /max-statements\s*=\s*60/);
-
-    const clippy = fs.readFileSync(path.join(REPO_ROOT, "configs/clippy.base.toml"), "utf8");
-    assert.match(clippy, /cognitive-complexity-threshold\s*=\s*20/);
-    assert.match(clippy, /too-many-lines-threshold\s*=\s*120/);
-    assert.match(clippy, /allow-expect-in-tests\s*=\s*true/);
-    assert.match(clippy, /allow-unwrap-in-tests\s*=\s*true/);
-
-    // Copy templates/ARCHITECTURE.md into a fresh consumer dir with standard src/ & tests/
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "template-arch-test-"));
     try {
       for (const dir of [
@@ -271,231 +277,6 @@ describe("shared config presets & package manifest", () => {
     assert.equal(layer.to.path, "^src/services/");
     assert.match(layer.comment, /\^src\/services\//);
     assert.equal(cfg.options.tsPreCompilationDeps, true);
-  });
-
-  it("validates portfolio manifest schema and hardened audit helpers", () => {
-    const manifest = JSON.parse(
-      fs.readFileSync(path.join(REPO_ROOT, "configs/portfolio.json"), "utf8")
-    );
-    assert.equal(typeof manifest.owner, "string");
-    assert.ok(manifest.owner.length > 0, "manifest.owner must be non-empty");
-    assert.ok(
-      Array.isArray(manifest.repos) && manifest.repos.length > 0,
-      "manifest.repos must be a non-empty array"
-    );
-
-    const seenNames = new Set();
-    for (const repo of manifest.repos) {
-      assert.equal(typeof repo.name, "string");
-      assert.ok(repo.name.length > 0, "repo.name must be non-empty");
-      assert.equal(seenNames.has(repo.name), false, `Duplicate repo entry: ${repo.name}`);
-      seenNames.add(repo.name);
-      assert.ok(repo.tier === 1 || repo.tier === 2, `${repo.name} must define tier 1 or 2`);
-      assert.equal(
-        typeof repo.stack === "string" && repo.stack.length > 0,
-        true,
-        `${repo.name} must define a non-empty stack`
-      );
-      for (const flag of [
-        "usesNode",
-        "usesDesign",
-        "usesStandards",
-        "usesDecisionEngine",
-        "usesWorkflows",
-      ]) {
-        assert.equal(typeof repo[flag], "boolean", `${repo.name} must define boolean ${flag}`);
-      }
-      assert.ok(Array.isArray(repo.packageDirs), `${repo.name} must define packageDirs array`);
-      assert.equal(
-        typeof repo.verifyCommand === "string" && repo.verifyCommand.length > 0,
-        true,
-        `${repo.name} must define a non-empty verifyCommand`
-      );
-      if (repo.health !== undefined) {
-        const entries = Array.isArray(repo.health) ? repo.health : [repo.health];
-        assert.ok(entries.length > 0, `${repo.name}.health must not be empty`);
-        for (const entry of entries) {
-          assert.match(entry.url, /^https:\/\//, `${repo.name} health url must use https://`);
-        }
-      }
-    }
-
-    const endpoints = extractHealthEndpoints(manifest);
-    assert.ok(endpoints.length > 0, "extractHealthEndpoints should return enabled endpoints");
-    for (const endpoint of endpoints) {
-      assert.equal(typeof endpoint.name, "string");
-      assert.match(endpoint.url, /^https:\/\//);
-      assert.equal(typeof endpoint.expected_json_field, "string");
-      assert.equal(typeof endpoint.expected_json_values, "string");
-    }
-
-    const syntheticHealthManifest = {
-      repos: [
-        {
-          name: "demo-site",
-          health: { url: "https://site.example.com/" },
-        },
-        {
-          name: "demo-suite",
-          health: [
-            { name: "demo-web", url: "https://suite.example.com/" },
-            {
-              name: "demo-api",
-              url: "https://api.suite.example.com/readyz",
-              expectedJsonField: "status",
-              expectedJsonValues: "ok,ready,healthy",
-            },
-          ],
-        },
-        {
-          name: "demo-disabled",
-          health: {
-            url: "https://disabled.example.com/api/health",
-            enabled: false,
-            expectedJsonField: "status",
-            expectedJsonValues: "ok,healthy",
-          },
-        },
-      ],
-    };
-    assert.deepEqual(extractHealthEndpoints(syntheticHealthManifest), [
-      {
-        name: "demo-site",
-        url: "https://site.example.com/",
-        expected_json_field: "",
-        expected_json_values: "ok,healthy",
-      },
-      {
-        name: "demo-web",
-        url: "https://suite.example.com/",
-        expected_json_field: "",
-        expected_json_values: "ok,healthy",
-      },
-      {
-        name: "demo-api",
-        url: "https://api.suite.example.com/readyz",
-        expected_json_field: "status",
-        expected_json_values: "ok,ready,healthy",
-      },
-    ]);
-
-    const reenabled = extractHealthEndpoints({
-      repos: [
-        {
-          name: "demo-disabled",
-          health: {
-            url: "https://disabled.example.com/api/health",
-            enabled: true,
-            expectedJsonField: "status",
-            expectedJsonValues: "ok,healthy",
-          },
-        },
-      ],
-    });
-    assert.deepEqual(reenabled, [
-      {
-        name: "demo-disabled",
-        url: "https://disabled.example.com/api/health",
-        expected_json_field: "status",
-        expected_json_values: "ok,healthy",
-      },
-    ]);
-
-    assert.equal(extractTag("github:padgett-andrew/workflows#v2.2.1"), "v2.2.1");
-    assert.deepEqual(
-      extractWorkflowRefs(
-        [
-          "# uses: padgett-andrew/workflows/.github/workflows/cf-verify.yml@v1",
-          "uses: padgett-andrew/workflows/.github/workflows/cf-verify.yml@v2 # was @v1",
-        ].join("\n")
-      ),
-      ["v2"]
-    );
-    assert.deepEqual(
-      extractWorkflowRefs("uses: my.org/workflows/.github/workflows/ci.yml@v2\n", "my.org"),
-      ["v2"]
-    );
-    assert.deepEqual(
-      extractWorkflowRefs("uses: myXorg/workflows/.github/workflows/ci.yml@v2\n", "my.org"),
-      []
-    );
-
-    assert.deepEqual(resolveNodeVersionPaths({ packageDirs: ["apps/web"] }), [
-      ".node-version",
-      "apps/web/.node-version",
-    ]);
-    assert.deepEqual(
-      resolveNodeVersionPaths({ nodeVersionFile: "frontend/.node-version", packageDirs: ["."] }),
-      ["frontend/.node-version"]
-    );
-
-    // Test multi-packageDir drift & API error vs 404 distinction via mock client
-    const mockClient = {
-      checkRepoAccess: () => ({ status: "ok" }),
-      listWorkflowFiles: () => ({ status: "ok", files: [".github/workflows/ci.yml"] }),
-      fetchFile: (_owner, _repo, filePath) => {
-        if (filePath === ".node-version") return { status: "ok", content: "24\n" };
-        if (filePath === ".github/workflows/ci.yml") {
-          return {
-            status: "ok",
-            content: "uses: padgett-andrew/workflows/.github/workflows/cf-verify.yml@v2\n",
-          };
-        }
-        if (filePath === "package.json") {
-          return {
-            status: "ok",
-            content: JSON.stringify({
-              devDependencies: { "@apadgett/standards": "github:padgett-andrew/workflows#v2.2.1" },
-            }),
-          };
-        }
-        if (filePath === "sub/package.json") {
-          return {
-            status: "ok",
-            content: JSON.stringify({
-              devDependencies: { "@apadgett/standards": "github:padgett-andrew/workflows#v2.2.0" },
-            }),
-          };
-        }
-        return { status: "not_found" };
-      },
-    };
-
-    const multiDirRepo = {
-      name: "demo-mono",
-      tier: 1,
-      usesNode: true,
-      usesWorkflows: true,
-      usesStandards: true,
-      usesDesign: false,
-      packageDirs: [".", "sub"],
-    };
-    const depTags = readPackageDepTags(
-      "padgett-andrew",
-      multiDirRepo,
-      "@apadgett/standards",
-      mockClient
-    );
-    assert.deepEqual(depTags.tags, ["v2.2.0", "v2.2.1"]);
-
-    const row = auditRepo(manifest, multiDirRepo, mockClient);
-    assert.equal(row.drifted, true);
-    assert.equal(row.errored, false);
-    assert.equal(row.status, "drift: standards");
-
-    const errorClient = {
-      checkRepoAccess: () => ({ status: "ok" }),
-      listWorkflowFiles: () => ({ status: "error", message: "HTTP 500" }),
-      fetchFile: () => ({ status: "error", message: "HTTP 403 rate limit" }),
-    };
-    const errRow = auditRepo(manifest, multiDirRepo, errorClient);
-    assert.equal(errRow.errored, true);
-    assert.equal(errRow.node, "api-error");
-    assert.equal(errRow.workflows, "api-error");
-    assert.equal(errRow.standards, "api-error");
-
-    const md = formatAuditMarkdown(manifest, [row]);
-    assert.match(md, /\| `demo-mono` \| T1 \|/);
   });
 
   it("resolves biome-manifest.json and legacy ./biome via real Biome 2.6.11 (offline-safe locally, strict in CI)", (t) => {

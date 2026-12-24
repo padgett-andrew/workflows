@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -25,19 +25,15 @@ function writeFile(root, relPath, content) {
 }
 
 function runCli(args) {
-  try {
-    const stdout = execFileSync(process.execPath, [CLI_PATH, ...args], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    return { status: 0, stdout, stderr: "" };
-  } catch (err) {
-    return {
-      status: err.status ?? 1,
-      stdout: String(err.stdout ?? ""),
-      stderr: String(err.stderr ?? ""),
-    };
-  }
+  const res = spawnSync(process.execPath, [CLI_PATH, ...args], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  return {
+    status: res.status ?? 1,
+    stdout: String(res.stdout ?? ""),
+    stderr: String(res.stderr ?? ""),
+  };
 }
 
 describe("padgett-check: CLI & config hardening", () => {
@@ -491,6 +487,160 @@ describe("padgett-check: hygiene, wrangler scoping, .npmrc, themeInitSync, and -
         hygReport.issues.map((i) => `${i.ruleId}@${i.file}`),
         ["HYGIENE_WRANGLER_PREVIEW_URLS@wrangler-nested.jsonc"]
       );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("skips Rust target/ dir, catches github.head_ref and write-all permissions, handles PostgreSQL $$ blocks, fails loud in hygiene, and collapses noisy warnings", async () => {
+    const { walkDir } = await import("../src/check/glob.mjs");
+    const { formatIssuesForDisplay } = await import("../src/check/index.mjs");
+
+    const dir = makeTempRepo();
+    try {
+      // 1. Rust target/ build directory skipped by walkDir
+      writeFile(dir, "src/lib.rs", "pub fn ok() -> i32 { 1 }\n");
+      writeFile(dir, "target/debug/build/huge.rs", `${"let x = 1;\n".repeat(1200)}`);
+      const walked = walkDir(dir, dir).map((f) => f.rel);
+      assert.deepEqual(walked, ["src/lib.rs"]);
+
+      // 2. github.head_ref injection + top-level and job-level permissions: write-all
+      writeFile(
+        dir,
+        ".github/workflows/unsafe.yml",
+        [
+          "name: Unsafe",
+          "on: pull_request",
+          "# permissions: write-all",
+          "permissions: write-all",
+          "jobs:",
+          "  build:",
+          "    runs-on: ubuntu-latest",
+          "    timeout-minutes: 5",
+          '    permissions: "write-all"',
+          "    steps:",
+          "      - run: echo ${{ github.head_ref }}",
+        ].join("\n")
+      );
+      const wfReport = runChecks({ cwd: dir, checks: ["workflows"] });
+      assert.deepEqual(
+        wfReport.issues.map((i) => `${i.ruleId}@${i.line}`),
+        [
+          "WORKFLOW_WRITE_ALL_PERMISSIONS@4",
+          "WORKFLOW_WRITE_ALL_PERMISSIONS@9",
+          "WORKFLOW_RUN_EXPRESSION_INJECTION@11",
+        ]
+      );
+
+      // 3. PostgreSQL $$ and $tag$ dollar-quoted blocks + double-quoted identifiers
+      writeFile(
+        dir,
+        "drizzle/0001_plpgsql.sql",
+        [
+          "CREATE OR REPLACE FUNCTION cleanup_scratch() RETURNS void LANGUAGE plpgsql AS $$",
+          "BEGIN",
+          "  DROP TABLE IF EXISTS pg_temp.scratch;",
+          "  TRUNCATE pg_temp.scratch;",
+          "END;",
+          "$$;",
+          "DO $body$",
+          "BEGIN",
+          "  PERFORM $1;",
+          "  EXECUTE 'DROP TABLE fake_inside_tag';",
+          "END;",
+          "$body$;",
+          'ALTER TABLE "items$$v1" ADD COLUMN note text;',
+          "ALTER TABLE real_table DROP COLUMN legacy_col;",
+        ].join("\n")
+      );
+      const migReport = runChecks({ cwd: dir, checks: ["migrations"] });
+      assert.deepEqual(
+        migReport.issues.map((i) => `${i.ruleId}@${i.line}`),
+        ["MIGRATION_DESTRUCTIVE_SQL@14"]
+      );
+
+      // 4. Hygiene fails loud on missing theme-init source and malformed package.json
+      writeFile(dir, "package.json", "{ broken json");
+      writeFile(dir, "public/theme-init.js", "/* local */\n");
+      writeFile(
+        dir,
+        "standards.json",
+        JSON.stringify({ hygiene: { themeInitSync: "public/theme-init.js" } })
+      );
+      const hygReport = runChecks({ cwd: dir, checks: ["hygiene"] });
+      const hygRules = hygReport.issues.map((i) => i.ruleId).sort();
+      assert.deepEqual(hygRules, [
+        "HYGIENE_INVALID_PACKAGE_JSON",
+        "HYGIENE_THEME_INIT_SOURCE_MISSING",
+      ]);
+
+      // 5. CLI warning collapsing in default mode vs exhaustive in --verbose and --strict
+      const warnDir = makeTempRepo();
+      try {
+        for (let i = 1; i <= 8; i += 1) {
+          writeFile(
+            warnDir,
+            `src/f${i}.ts`,
+            "export const a = 1;\nexport const b = 2;\nexport const c = 3;\n"
+          );
+        }
+        const defaultRun = runCli([
+          "--sizes",
+          "--roots=src",
+          "--target-limit=2",
+          "--hard-limit=10",
+          `--cwd=${warnDir}`,
+        ]);
+        assert.equal(defaultRun.status, 0);
+        assert.match(defaultRun.stderr, /\.\.\. and 3 more \[FILE_SIZE_TARGET\] warning\(s\)/);
+        assert.equal(
+          (defaultRun.stderr.match(/\[FILE_SIZE_TARGET\] src\/f\d\.ts:/g) ?? []).length,
+          5
+        );
+
+        const verboseRun = runCli([
+          "--sizes",
+          "--roots=src",
+          "--target-limit=2",
+          "--hard-limit=10",
+          "--verbose",
+          `--cwd=${warnDir}`,
+        ]);
+        assert.equal(verboseRun.status, 0);
+        assert.equal(
+          (verboseRun.stderr.match(/\[FILE_SIZE_TARGET\] src\/f\d\.ts:/g) ?? []).length,
+          8
+        );
+
+        const strictRun = runCli([
+          "--sizes",
+          "--roots=src",
+          "--target-limit=2",
+          "--hard-limit=10",
+          "--strict",
+          `--cwd=${warnDir}`,
+        ]);
+        assert.equal(strictRun.status, 1);
+        assert.equal(
+          (strictRun.stderr.match(/\[FILE_SIZE_TARGET\] src\/f\d\.ts:/g) ?? []).length,
+          8
+        );
+
+        // Errors are never collapsed even when many exist
+        const manyErrors = Array.from({ length: 7 }, (_, i) => ({
+          ruleId: "FILE_SIZE_CEILING",
+          severity: "error",
+          file: `src/e${i}.ts`,
+          line: 900,
+          what: "big",
+          why: "why",
+          fix: "fix",
+        }));
+        const formatted = formatIssuesForDisplay(manyErrors, { collapseWarnings: true });
+        assert.equal(formatted.errors.length, 7);
+      } finally {
+        fs.rmSync(warnDir, { recursive: true, force: true });
+      }
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

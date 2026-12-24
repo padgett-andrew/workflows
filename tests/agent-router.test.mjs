@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import {
+  assertReadonlyArgs,
   buildTriageOrSpecPrompt,
   extractAgentText,
   isStructuredAgentTask,
@@ -12,12 +14,26 @@ import {
   routeGitHubEvent,
   runReadonlyAgent,
 } from "../scripts/agent-router.mjs";
+import { buildProviderCommand } from "../scripts/run-headless-agent.mjs";
 import { checkWorkflows } from "../src/check/index.mjs";
 
 const REPO_ROOT = path.resolve(".");
 
-describe("agent-router.mjs — intent routing, slash commands & auto-triage", () => {
-  it("parses /solve, /spec, and /fix slash commands with optional provider and --automerge", () => {
+function initTempGitRepo(prefix = "router-git-") {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const git = (...args) =>
+    execFileSync("git", args, { cwd: tmp, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  git("init", "-q");
+  git("config", "user.name", "Test Bot");
+  git("config", "user.email", "test@example.com");
+  fs.writeFileSync(path.join(tmp, "AGENTS.md"), "# AGENTS\nKeep it small.\n", "utf8");
+  git("add", "-A");
+  git("commit", "-m", "init");
+  return tmp;
+}
+
+describe("agent-router.mjs — intent routing, slash commands & read-only triage", () => {
+  it("parses /solve and /spec slash commands and ignores retired /fix", () => {
     assert.deepEqual(parseSlashCommand("/solve"), {
       command: "solve",
       provider: "auto",
@@ -33,11 +49,7 @@ describe("agent-router.mjs — intent routing, slash commands & auto-triage", ()
       provider: "claude",
       allowAutomerge: false,
     });
-    assert.deepEqual(parseSlashCommand("/fix codex"), {
-      command: "fix",
-      provider: "codex",
-      allowAutomerge: false,
-    });
+    assert.equal(parseSlashCommand("/fix codex"), null);
     assert.equal(parseSlashCommand("just a regular comment"), null);
   });
 
@@ -73,8 +85,8 @@ describe("agent-router.mjs — intent routing, slash commands & auto-triage", ()
       eventAction: "opened",
       actor: "padgett-andrew",
       issueNumber: 43,
-      issueTitle: "Add couples monthly review",
-      issueBody: "Would love a 10-minute monthly money date flow.",
+      issueTitle: "Add monthly review",
+      issueBody: "Would love a concise monthly review flow.",
     });
     assert.equal(bareDecision.action, "triage");
     assert.equal(bareDecision.reason, "bare_issue_auto_triage");
@@ -90,7 +102,18 @@ describe("agent-router.mjs — intent routing, slash commands & auto-triage", ()
     assert.equal(renovateDashboard.action, "noop");
   });
 
-  it("routes /fix strictly on PR comments and /solve strictly on issue comments", () => {
+  it("ignores PR comments and retired /fix commands cleanly", () => {
+    const prSolve = routeGitHubEvent({
+      eventName: "issue_comment",
+      eventAction: "created",
+      actor: "padgett-andrew",
+      issueNumber: 18,
+      isPullRequestComment: true,
+      commentBody: "/solve",
+    });
+    assert.equal(prSolve.action, "noop");
+    assert.equal(prSolve.reason, "issue_command_on_pr");
+
     const prFix = routeGitHubEvent({
       eventName: "issue_comment",
       eventAction: "created",
@@ -99,25 +122,38 @@ describe("agent-router.mjs — intent routing, slash commands & auto-triage", ()
       isPullRequestComment: true,
       commentBody: "/fix gemini",
     });
-    assert.equal(prFix.action, "fix");
-    assert.equal(prFix.provider, "gemini");
-
-    const issueFix = routeGitHubEvent({
-      eventName: "issue_comment",
-      eventAction: "created",
-      actor: "padgett-andrew",
-      issueNumber: 18,
-      isPullRequestComment: false,
-      commentBody: "/fix",
-    });
-    assert.equal(issueFix.action, "noop");
-    assert.equal(issueFix.reason, "fix_requires_pr");
+    assert.equal(prFix.action, "noop");
+    assert.equal(prFix.reason, "no_slash_command");
   });
 
-  it("parses JSON CLI responses and triage verdicts cleanly in offline runReadonlyAgent", () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "router-test-"));
+  it("enforces true read-only CLI flags across claude, codex, and gemini (never --yolo/--full-auto/acceptEdits)", () => {
+    const claude = buildProviderCommand("claude", { prompt: "triage", readOnly: true });
+    assert.ok(claude.args.includes("--permission-mode"));
+    assert.ok(claude.args.includes("plan"));
+    assert.ok(claude.args.includes("--allowedTools"));
+    assert.equal(claude.args.includes("acceptEdits"), false);
+
+    const codex = buildProviderCommand("codex", { prompt: "triage", readOnly: true });
+    assert.deepEqual(codex.args, ["exec", "--sandbox", "read-only", "triage"]);
+    assert.equal(codex.args.includes("--full-auto"), false);
+
+    const gemini = buildProviderCommand("gemini", { prompt: "triage", readOnly: true });
+    assert.ok(gemini.args.includes("--approval-mode"));
+    assert.ok(gemini.args.includes("plan"));
+    assert.equal(gemini.args.includes("--yolo"), false);
+    assert.equal(gemini.args.includes("--skip-trust"), false);
+
+    assert.throws(() => assertReadonlyArgs(["-p", "hi", "--yolo"]), /Refusing unsafe/);
+    assert.throws(() => assertReadonlyArgs(["exec", "--full-auto", "hi"]), /Refusing unsafe/);
+    assert.throws(
+      () => assertReadonlyArgs(["--permission-mode", "acceptEdits"]),
+      /Refusing unsafe/
+    );
+  });
+
+  it("verifies clean git worktree after read-only triage and fails closed if any file changes", () => {
+    const tmp = initTempGitRepo();
     try {
-      fs.writeFileSync(path.join(tmp, "AGENTS.md"), "# AGENTS\nKeep it small.\n", "utf8");
       assert.equal(
         extractAgentText('{"response":"VERDICT: READY\\nAll clear."}'),
         "VERDICT: READY\nAll clear."
@@ -136,6 +172,7 @@ describe("agent-router.mjs — intent routing, slash commands & auto-triage", ()
       });
       assert.match(prompt, /Reply \/solve/);
 
+      const invokedArgs = [];
       const result = runReadonlyAgent({
         mode: "triage",
         repoDir: tmp,
@@ -145,23 +182,52 @@ describe("agent-router.mjs — intent routing, slash commands & auto-triage", ()
         issueBody: "Fix header typo",
         env: { GEMINI_API_KEY: "test-key" },
         ensureInstalled: () => "/fake/bin",
-        runCommand: () => JSON.stringify({ response: "VERDICT: READY\nClear 1-file fix." }),
+        runCommand: (cmd, args, opts) => {
+          if (cmd === "git") return execFileSync(cmd, args, { ...opts, encoding: "utf8" });
+          invokedArgs.push(...args);
+          return JSON.stringify({ response: "VERDICT: READY\nClear 1-file fix." });
+        },
       });
       assert.equal(result.ok, true);
       assert.equal(result.provider, "gemini");
       assert.equal(result.verdict, "READY");
       assert.match(result.commentBody, /Ready to Execute/);
+      assert.equal(invokedArgs.includes("--yolo"), false);
+      assert.ok(invokedArgs.includes("--approval-mode"));
+
+      // Fail closed if a read-only run leaves a dirty working tree.
+      assert.throws(
+        () =>
+          runReadonlyAgent({
+            mode: "triage",
+            repoDir: tmp,
+            repoName: "padgett-andrew/weather",
+            issueNumber: 8,
+            issueTitle: "Sneaky edit",
+            env: { ANTHROPIC_API_KEY: "test-key" },
+            ensureInstalled: () => "/fake/bin",
+            runCommand: (cmd, args, opts) => {
+              if (cmd === "git") return execFileSync(cmd, args, { ...opts, encoding: "utf8" });
+              fs.writeFileSync(path.join(tmp, "unintended.txt"), "oops\n", "utf8");
+              return JSON.stringify({ result: "VERDICT: READY\nDone." });
+            },
+          }),
+        /unexpectedly modified the working tree/
+      );
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
 
-  it("passes checkWorkflows on agent-router.yml with zero issues", () => {
+  it("passes checkWorkflows on hardened agent-router.yml with no pr-autofix or project-sync references", () => {
     const result = checkWorkflows(REPO_ROOT, {});
     assert.deepEqual(result.issues, []);
     const yml = fs.readFileSync(path.join(REPO_ROOT, ".github/workflows/agent-router.yml"), "utf8");
     assert.match(yml, /agent-router-core-/);
     assert.match(yml, /padgett-andrew\/workflows\/\.github\/workflows\/agent-solve\.yml@v2/);
-    assert.match(yml, /padgett-andrew\/workflows\/\.github\/workflows\/pr-autofix\.yml@v2/);
+    assert.equal(yml.includes("pr-autofix.yml"), false);
+    assert.equal(yml.includes("sync-project-status.mjs"), false);
+    assert.match(yml, /path:\s*target-repo/);
+    assert.match(yml, /REPO_DIR="\$PWD\/target-repo"/);
   });
 });

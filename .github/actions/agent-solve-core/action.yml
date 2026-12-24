@@ -181,17 +181,6 @@ runs:
         gh issue edit "$ISSUE_NUMBER" --remove-label "agent-blocked" >/dev/null 2>&1 || true
         gh issue edit "$ISSUE_NUMBER" --add-label "agent-in-progress" >/dev/null 2>&1 || true
 
-        SYNC_SCRIPT="${ACTION_PATH}/../../../scripts/sync-project-status.mjs"
-        if [ -n "$PROJECT_NUMBER" ] && [ -f "$SYNC_SCRIPT" ]; then
-          PROJECT_OWNER="$PROJECT_OWNER" \
-            PROJECT_NUMBER="$PROJECT_NUMBER" \
-            TARGET_REPO="$GITHUB_REPOSITORY" \
-            ITEM_NUMBER="$ISSUE_NUMBER" \
-            ITEM_KIND="issue" \
-            TARGET_STATUS="In Progress" \
-            node "$SYNC_SCRIPT" || echo "::warning::Project status sync (In Progress) failed"
-        fi
-
     - name: Run headless coding agent and verification loop
       id: agent
       continue-on-error: true
@@ -304,17 +293,6 @@ runs:
         if [ "$ALLOW_AUTOMERGE" = "true" ] && [ "$AUTOMERGE_SAFE" = "true" ]; then
           gh pr edit "$PR_URL" --add-label "agent-automerge" >/dev/null 2>&1 || true
           gh pr merge --auto --squash "$PR_URL" || echo "::warning::Unable to enable auto-merge on ${PR_URL}"
-        fi
-
-        SYNC_SCRIPT="${ACTION_PATH}/../../../scripts/sync-project-status.mjs"
-        if [ -n "$PROJECT_NUMBER" ] && [ -f "$SYNC_SCRIPT" ]; then
-          PROJECT_OWNER="$PROJECT_OWNER" \
-            PROJECT_NUMBER="$PROJECT_NUMBER" \
-            TARGET_REPO="$GITHUB_REPOSITORY" \
-            ITEM_NUMBER="$ISSUE_NUMBER" \
-            ITEM_KIND="issue" \
-            TARGET_STATUS="In Review" \
-            node "$SYNC_SCRIPT" || echo "::warning::Project status sync (In Review) failed"
         fi
 
         PR_URL="$PR_URL" node -e '

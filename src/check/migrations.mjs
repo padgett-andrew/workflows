@@ -86,9 +86,51 @@ function consumeSingleQuotedString(sql, start, out) {
   return i;
 }
 
+function matchDollarQuoteTag(sql, start) {
+  if (sql[start] !== "$") return null;
+  const prev = start > 0 ? sql[start - 1] : "";
+  if (/[A-Za-z0-9_]/.test(prev)) return null;
+  const match = /^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/.exec(sql.slice(start));
+  return match ? match[0] : null;
+}
+
+function consumeDollarQuotedString(sql, start, tag, out) {
+  for (let k = 0; k < tag.length; k += 1) out.push(" ");
+  let i = start + tag.length;
+  while (i < sql.length) {
+    if (sql.startsWith(tag, i)) {
+      for (let k = 0; k < tag.length; k += 1) out.push(" ");
+      return i + tag.length;
+    }
+    out.push(sql[i] === "\n" ? "\n" : " ");
+    i += 1;
+  }
+  return i;
+}
+
+function consumeDoubleQuotedIdentifier(sql, start, out) {
+  out.push('"');
+  let i = start + 1;
+  while (i < sql.length) {
+    const c = sql[i];
+    if (c === '"' && sql[i + 1] === '"') {
+      out.push('"', '"');
+      i += 2;
+    } else if (c === '"') {
+      out.push('"');
+      return i + 1;
+    } else {
+      out.push(c);
+      i += 1;
+    }
+  }
+  return i;
+}
+
 /**
  * Character-level SQL lexer that masks `--` line comments, nested `/* *\/` block comments,
- * and single-quoted string literals (`'...'` and `E'...'`) while preserving exact `\n` offsets.
+ * single-quoted string literals (`'...'` and `E'...'`), and PostgreSQL dollar-quoted blocks
+ * (`$$...$$`, `$tag$...$tag$`) while preserving double-quoted identifiers and exact `\n` offsets.
  */
 export function maskSqlCommentsAndStrings(sql) {
   const out = [];
@@ -103,9 +145,16 @@ export function maskSqlCommentsAndStrings(sql) {
       i = consumeBlockComment(sql, i, out);
     } else if (ch === "'") {
       i = consumeSingleQuotedString(sql, i, out);
+    } else if (ch === '"') {
+      i = consumeDoubleQuotedIdentifier(sql, i, out);
     } else {
-      out.push(ch);
-      i += 1;
+      const dollarTag = ch === "$" ? matchDollarQuoteTag(sql, i) : null;
+      if (dollarTag) {
+        i = consumeDollarQuotedString(sql, i, dollarTag, out);
+      } else {
+        out.push(ch);
+        i += 1;
+      }
     }
   }
 

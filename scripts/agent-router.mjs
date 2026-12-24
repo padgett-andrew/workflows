@@ -16,7 +16,7 @@ import {
 
 const VALID_PROVIDERS = new Set(["auto", "claude", "codex", "gemini"]);
 const SLASH_CMD_REGEX =
-  /^\s*\/(solve|spec|fix)(?:\s+(auto|claude|codex|gemini))?(?:\s+(--automerge))?\s*$/im;
+  /^\s*\/(solve|spec)(?:\s+(auto|claude|codex|gemini))?(?:\s+(--automerge))?\s*$/im;
 
 export function parseAllowedActors(raw) {
   return String(raw ?? "padgett-andrew")
@@ -64,16 +64,6 @@ function makeNoop(issueNumber, reason) {
 function routeCommentEvent(num, isPullRequestComment, commentBody, defaultAutomerge) {
   const cmd = parseSlashCommand(commentBody);
   if (!cmd) return makeNoop(num, "no_slash_command");
-  if (cmd.command === "fix") {
-    if (!isPullRequestComment) return makeNoop(num, "fix_requires_pr");
-    return {
-      action: "fix",
-      reason: "slash_fix",
-      targetNumber: num,
-      provider: cmd.provider,
-      allowAutomerge: false,
-    };
-  }
   if (isPullRequestComment) return makeNoop(num, "issue_command_on_pr");
   return {
     action: cmd.command,
@@ -236,6 +226,32 @@ function defaultRun(command, args, options = {}) {
   });
 }
 
+const FORBIDDEN_READONLY_FLAGS = new Set(["--yolo", "--full-auto", "acceptEdits", "--skip-trust"]);
+
+export function assertReadonlyArgs(args) {
+  for (const arg of args) {
+    if (FORBIDDEN_READONLY_FLAGS.has(arg)) {
+      throw new Error(`Refusing unsafe write/auto-approve flag "${arg}" in read-only mode`);
+    }
+  }
+}
+
+export function verifyCleanWorktree(repoDir, runCommand = defaultRun) {
+  let statusOut = "";
+  try {
+    statusOut = String(runCommand("git", ["status", "--porcelain"], { cwd: repoDir }) ?? "");
+  } catch (err) {
+    const detail =
+      [err?.stderr, err?.stdout].filter((s) => typeof s === "string" && s.trim()).join("\n") ||
+      (err instanceof Error ? err.message : String(err));
+    throw new Error(`Read-only worktree verification failed (git status): ${detail.trim()}`);
+  }
+  const dirty = statusOut.trim();
+  if (dirty) {
+    throw new Error(`Read-only agent unexpectedly modified the working tree:\n${dirty}`);
+  }
+}
+
 export function runReadonlyAgent({
   mode = "triage",
   repoDir = process.cwd(),
@@ -265,9 +281,11 @@ export function runReadonlyAgent({
     model,
     maxTurns: 6,
     toolsBinDir: binDir,
+    readOnly: true,
   });
-  const runEnv = resolved === "gemini" ? { ...env, GEMINI_CLI_TRUST_WORKSPACE: "true" } : env;
-  const raw = runCommand(command, args, { cwd: repoDir, env: runEnv });
+  assertReadonlyArgs(args);
+  const raw = runCommand(command, args, { cwd: repoDir, env });
+  verifyCleanWorktree(repoDir, runCommand);
   const text = extractAgentText(raw);
   if (mode === "triage") {
     const { verdict, body } = parseTriageVerdict(text);

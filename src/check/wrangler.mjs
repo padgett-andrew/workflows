@@ -16,6 +16,144 @@ export function stripTomlCommentsPreserveLines(raw) {
   );
 }
 
+export function stripJsonTrailingCommas(input) {
+  return input.replace(/"(?:\\.|[^"\\])*"|,\s*(?=[}\]])/g, (match) =>
+    match.startsWith('"') ? match : ""
+  );
+}
+
+function parseTomlSegments(headerInner) {
+  const segments = [];
+  const re = /"((?:\\.|[^"\\])*)"|'([^']*)'|([A-Za-z0-9_-]+)/g;
+  for (const m of headerInner.matchAll(re)) {
+    segments.push(m[1] ?? m[2] ?? m[3]);
+  }
+  return segments;
+}
+
+function classifyTomlHeader(headerInner, envTarget) {
+  const segs = parseTomlSegments(headerInner);
+  if (segs.length === 1 && segs[0] === "vars") return "vars";
+  if (!envTarget || segs[0] !== "env" || segs[1] !== envTarget) return "other";
+  if (segs.length === 2) return "env-root";
+  return segs.length === 3 && segs[2] === "vars" ? "vars" : "other";
+}
+
+function extractInlineKey(part) {
+  const eq = part.indexOf("=");
+  if (eq <= 0) return null;
+  const key = part
+    .slice(0, eq)
+    .trim()
+    .replace(/^["']|["']$/g, "");
+  return key ? key.toUpperCase() : null;
+}
+
+function skipTomlQuote(text, index) {
+  if (text[index] === '"') return readJsonStringEnd(text, index) + 1;
+  const end = text.indexOf("'", index + 1);
+  return end === -1 ? text.length : end + 1;
+}
+
+function parseInlineTableKeys(inlineBody) {
+  const parts = [];
+  let depth = 0;
+  let tokenStart = 0;
+  for (let i = 0; i < inlineBody.length; i += 1) {
+    const ch = inlineBody[i];
+    if (ch === '"' || ch === "'") {
+      i = skipTomlQuote(inlineBody, i) - 1;
+    } else if (ch === "{" || ch === "[") {
+      depth += 1;
+    } else if (ch === "}" || ch === "]") {
+      depth = Math.max(0, depth - 1);
+    } else if (ch === "," && depth === 0) {
+      parts.push(inlineBody.slice(tokenStart, i));
+      tokenStart = i + 1;
+    }
+  }
+  parts.push(inlineBody.slice(tokenStart));
+  return parts.map(extractInlineKey).filter(Boolean);
+}
+
+function addTomlLineVarKeys(trimmed, section, keys) {
+  if (section === "vars") {
+    const assign = /^(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_-]+))\s*=/.exec(trimmed);
+    const key = assign?.[1] ?? assign?.[2] ?? assign?.[3];
+    if (key) keys.add(key.toUpperCase());
+    return;
+  }
+  if (section !== "root" && section !== "env-root") return;
+  const dotted = /^vars\.(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_-]+))\s*=/.exec(trimmed);
+  const dottedKey = dotted?.[1] ?? dotted?.[2] ?? dotted?.[3];
+  if (dottedKey) {
+    keys.add(dottedKey.toUpperCase());
+    return;
+  }
+  const inline = /^vars\s*=\s*\{([\s\S]*)\}\s*$/.exec(trimmed);
+  if (!inline) return;
+  for (const k of parseInlineTableKeys(inline[1])) keys.add(k);
+}
+
+export function extractTomlVarKeys(raw, wranglerEnv = "") {
+  const keys = new Set();
+  const masked = stripTomlCommentsPreserveLines(raw).replace(
+    /"""(?:\\.|(?!""")[\s\S])*"""|'''[\s\S]*?'''/g,
+    (match) => match.replace(/[^\n]/g, " ")
+  );
+  const envTarget = String(wranglerEnv || "").trim();
+  let section = "root";
+  for (const line of masked.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    if (trimmed.startsWith("[[")) {
+      section = "other";
+      continue;
+    }
+    const header = /^\[(.+)\]$/.exec(trimmed);
+    if (header) {
+      section = classifyTomlHeader(header[1], envTarget);
+      continue;
+    }
+    addTomlLineVarKeys(trimmed, section, keys);
+  }
+  return keys;
+}
+
+function collectJsonVarKeys(raw, wranglerEnv) {
+  const parsed = JSON.parse(stripJsonTrailingCommas(stripJsoncCommentsPreserveLines(raw)));
+  const keys = new Set();
+  const envVars = wranglerEnv ? parsed?.env?.[wranglerEnv]?.vars : null;
+  for (const bag of [parsed?.vars, envVars]) {
+    if (!bag || typeof bag !== "object" || Array.isArray(bag)) continue;
+    for (const key of Object.keys(bag)) keys.add(key.toUpperCase());
+  }
+  return keys;
+}
+
+export function readWranglerVarKeys({
+  cwd = process.cwd(),
+  wranglerConfig = "",
+  wranglerEnv = "",
+  warn = console.warn,
+} = {}) {
+  const candidates = wranglerConfig
+    ? [wranglerConfig]
+    : ["wrangler.jsonc", "wrangler.json", "wrangler.toml"];
+  const rel = candidates.find((file) => file && fs.existsSync(path.resolve(cwd, file)));
+  if (!rel) return new Set();
+  const raw = fs.readFileSync(path.resolve(cwd, rel), "utf8");
+  if (/\.toml$/i.test(rel)) return extractTomlVarKeys(raw, wranglerEnv);
+  if (!/\.jsonc?$/i.test(rel)) return new Set();
+  try {
+    return collectJsonVarKeys(raw, wranglerEnv);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    warn(`::warning::Could not parse Wrangler config "${rel}" for [vars] exclusion: ${msg}`);
+    return new Set();
+  }
+}
+
 function findLineNumber(lines, regex) {
   for (let i = 0; i < lines.length; i += 1) {
     if (regex.test(lines[i])) return i + 1;

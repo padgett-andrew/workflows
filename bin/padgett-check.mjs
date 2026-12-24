@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 import {
   ALL_CHECKS,
-  formatGithubAnnotation,
-  formatIssue,
+  formatIssuesForDisplay,
   parsePositiveInt,
   runChecks,
 } from "../src/check/index.mjs";
@@ -10,7 +9,7 @@ import {
 const USAGE = `padgett-check — Zero-dependency repository fitness CLI (@apadgett/standards)
 
 Usage:
-  padgett-check [--all] [--sizes] [--hygiene] [--docs] [--migrations] [--workflows] [--cwd <dir>] [--strict] [--json]
+  padgett-check [--all] [--sizes] [--hygiene] [--docs] [--migrations] [--workflows] [--cwd <dir>] [--strict] [--verbose] [--json]
 
 Check flags:
   --all                 Run all five checks (default when no check flag is given)
@@ -33,7 +32,8 @@ Size override flags (optional; override standards.json; support --flag=value):
 
 General flags:
   --cwd <dir>           Repository root to check (default: current working directory)
-  --strict              Fail with non-zero exit code on warnings as well as errors
+  --strict              Fail with non-zero exit code on warnings as well as errors (prints all warnings)
+  --verbose             Print every warning line without collapsing repetitive per-rule warnings
   --json                Emit machine-readable JSON output
   -h, --help            Show this help text
 `;
@@ -119,7 +119,7 @@ function handleArg(argv, index, state) {
     state.help = true;
     return 0;
   }
-  if (flag === "--json" || flag === "--strict") {
+  if (flag === "--json" || flag === "--strict" || flag === "--verbose") {
     assertNoInlineValue(flag, inlineValue);
     state[flag.slice(2)] = true;
     return 0;
@@ -149,6 +149,7 @@ function parseArgs(argv) {
     cwd: process.cwd(),
     json: false,
     strict: false,
+    verbose: false,
     checks: [],
     sizeOverrides: {},
   };
@@ -162,6 +163,7 @@ function parseArgs(argv) {
     cwd: state.cwd,
     json: state.json,
     strict: state.strict,
+    verbose: state.verbose,
     checks: [...new Set(state.checks)],
     overrides: Object.keys(state.sizeOverrides).length > 0 ? { sizes: state.sizeOverrides } : {},
   };
@@ -187,11 +189,14 @@ function main() {
   }
 
   const isGha = process.env.GITHUB_ACTIONS === "true";
-  for (const issue of report.issues) {
-    const line = isGha ? formatGithubAnnotation(issue) : formatIssue(issue);
-    if (issue.severity === "error") console.error(line);
-    else console.warn(line);
-  }
+  const useColor = !isGha && Boolean(process.stderr.isTTY) && !process.env.NO_COLOR;
+  const displayed = formatIssuesForDisplay(report.issues, {
+    isGha,
+    collapseWarnings: !opts.strict && !opts.verbose,
+    useColor,
+  });
+  for (const line of displayed.errors) console.error(line);
+  for (const line of displayed.warnings) console.warn(line);
 
   const counts = report.results.map((r) => `${r.name}:${r.checkedCount}`).join(", ");
   if (!report.ok) {

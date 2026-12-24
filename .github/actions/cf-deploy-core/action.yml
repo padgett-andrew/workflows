@@ -1,0 +1,289 @@
+name: Cloudflare Worker Deploy Core
+description: Shared composite action for Cloudflare Worker deploy, scoped secret syncing, smoke checks, and automatic rollback
+
+inputs:
+  working-directory:
+    description: Working directory for Node/Wrangler commands (relative to repo root)
+    required: false
+    default: "."
+  node-version-file:
+    description: Path to Node version file (relative to repo root)
+    required: false
+    default: ".node-version"
+  install-command:
+    description: Dependency install command
+    required: false
+    default: "npm ci"
+  pre-deploy-command:
+    description: Optional command to run before build & deploy (e.g. npm run db:deploy)
+    required: false
+    default: ""
+  build-command:
+    description: Build command before wrangler deploy
+    required: false
+    default: "npm run build"
+  deploy-command:
+    description: Wrangler deploy command
+    required: false
+    default: "npx --no-install wrangler deploy"
+  wrangler-env:
+    description: Optional Wrangler environment name (sets CLOUDFLARE_ENV and --env on deploy/rollback)
+    required: false
+    default: ""
+  wrangler-config:
+    description: Optional Wrangler config path (sets --config on deploy/rollback)
+    required: false
+    default: ""
+  sync-secrets:
+    description: Whether to sync DEPLOY_SECRETS_JSON / DOPPLER_TOKEN secrets atomically via wrangler deploy --secrets-file
+    required: false
+    default: "true"
+  doppler-exclude-keys:
+    description: Optional comma-separated list of secret keys to omit when syncing secrets from Doppler to Wrangler
+    required: false
+    default: ""
+  build-env-json:
+    description: Optional JSON object of non-secret build-time environment variables
+    required: false
+    default: "{}"
+  cloudflare-api-token:
+    description: Cloudflare API token with Workers Scripts Edit permission
+    required: false
+    default: ""
+  cloudflare-account-id:
+    description: Cloudflare Account ID
+    required: false
+    default: ""
+  build-secrets-json:
+    description: Optional JSON object of secret build-time environment variables (scoped to build step)
+    required: false
+    default: ""
+  pre-deploy-secrets-json:
+    description: Optional JSON object of secrets needed by pre-deploy-command (e.g. DATABASE_URL)
+    required: false
+    default: ""
+  deploy-secrets-json:
+    description: Optional JSON object of runtime Worker secrets deployed atomically via wrangler deploy --secrets-file
+    required: false
+    default: ""
+  doppler-token:
+    description: Optional Doppler read-only Service Token (dp.st.*) to fetch runtime Worker secrets at deploy time
+    required: false
+    default: ""
+  smoke-url:
+    description: Optional URL to verify after deploy (HTTP 200)
+    required: false
+    default: ""
+  smoke-expected-json-field:
+    description: Optional JSON field to assert on smoke response body (e.g. status)
+    required: false
+    default: ""
+  smoke-expected-json-values:
+    description: Comma-separated acceptable values for smoke-expected-json-field
+    required: false
+    default: "ok,healthy"
+  smoke-follow-redirects:
+    description: Whether curl should follow HTTP redirects during smoke check
+    required: false
+    default: "false"
+  auto-rollback:
+    description: Automatically run wrangler rollback if the post-deploy smoke check fails
+    required: false
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    - name: Validate Cloudflare credentials
+      shell: bash
+      env:
+        CLOUDFLARE_API_TOKEN: ${{ inputs.cloudflare-api-token }}
+        CLOUDFLARE_ACCOUNT_ID: ${{ inputs.cloudflare-account-id }}
+      run: |
+        set -euo pipefail
+        if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+          echo "::error::Missing CLOUDFLARE_API_TOKEN secret. Add it in GitHub repository or environment settings."
+          exit 1
+        fi
+        if [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+          echo "::error::Missing CLOUDFLARE_ACCOUNT_ID secret or variable. Add it in GitHub repository or environment settings."
+          exit 1
+        fi
+
+    - name: Checkout repository
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Setup Node.js
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version-file: ${{ inputs.node-version-file }}
+        cache: npm
+        cache-dependency-path: ${{ inputs.working-directory == '.' && 'package-lock.json' || format('{0}/package-lock.json', inputs.working-directory) }}
+
+    - name: Install dependencies
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        CMD: ${{ inputs.install-command }}
+      run: bash -euo pipefail -c "$CMD"
+
+    - name: Export non-secret build-time environment variables
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        BUILD_ENV_JSON: ${{ inputs.build-env-json }}
+      run: |
+        set -euo pipefail
+        node "${ACTION_PATH}/../../../scripts/cf-env-secrets.mjs" export-env
+
+    - name: Run pre-deploy command
+      if: inputs.pre-deploy-command != ''
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        CMD: ${{ inputs.pre-deploy-command }}
+        CLOUDFLARE_ENV: ${{ inputs.wrangler-env }}
+        PRE_DEPLOY_SECRETS_JSON: ${{ inputs.pre-deploy-secrets-json }}
+      run: |
+        set -euo pipefail
+        node "${ACTION_PATH}/../../../scripts/cf-env-secrets.mjs" run-with-secrets --secrets-env PRE_DEPLOY_SECRETS_JSON
+
+    - name: Build production bundle
+      if: inputs.build-command != ''
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        CMD: ${{ inputs.build-command }}
+        ASTRO_TELEMETRY_DISABLED: "1"
+        CLOUDFLARE_ENV: ${{ inputs.wrangler-env }}
+        BUILD_SECRETS_JSON: ${{ inputs.build-secrets-json }}
+      run: |
+        set -euo pipefail
+        node "${ACTION_PATH}/../../../scripts/cf-env-secrets.mjs" run-with-secrets --secrets-env BUILD_SECRETS_JSON
+
+    - name: Deploy Cloudflare Worker
+      id: worker_deploy
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        CMD: ${{ inputs.deploy-command }}
+        WRANGLER_ENV: ${{ inputs.wrangler-env }}
+        WRANGLER_CONFIG: ${{ inputs.wrangler-config }}
+        SYNC_SECRETS: ${{ inputs.sync-secrets }}
+        DOPPLER_EXCLUDE_KEYS: ${{ inputs.doppler-exclude-keys }}
+        CLOUDFLARE_ENV: ${{ inputs.wrangler-env }}
+        CLOUDFLARE_API_TOKEN: ${{ inputs.cloudflare-api-token }}
+        CLOUDFLARE_ACCOUNT_ID: ${{ inputs.cloudflare-account-id }}
+        DEPLOY_SECRETS_JSON: ${{ inputs.deploy-secrets-json }}
+        DOPPLER_TOKEN: ${{ inputs.doppler-token }}
+      run: |
+        set -euo pipefail
+        SECRETS_FILE=""
+        cleanup() {
+          if [ -n "$SECRETS_FILE" ] && [ -f "$SECRETS_FILE" ]; then
+            rm -f "$SECRETS_FILE"
+          fi
+        }
+        trap cleanup EXIT
+
+        EXTRA_ARGS=""
+        if [ -n "$WRANGLER_CONFIG" ] && [[ ! "$CMD" =~ (^|[[:space:]])(--config|-c)([[:space:]=]|$) ]]; then
+          EXTRA_ARGS+=" --config $(printf '%q' "$WRANGLER_CONFIG")"
+        fi
+        if [ -n "$WRANGLER_ENV" ] && [[ ! "$CMD" =~ (^|[[:space:]])(--env|-e)([[:space:]=]|$) ]]; then
+          EXTRA_ARGS+=" --env $(printf '%q' "$WRANGLER_ENV")"
+        fi
+
+        if [ "$SYNC_SECRETS" = "true" ] && { [ -n "$DEPLOY_SECRETS_JSON" ] || [ -n "$DOPPLER_TOKEN" ]; }; then
+          SECRETS_FILE="$(mktemp "${RUNNER_TEMP:-/tmp}/wrangler-secrets.XXXXXX.json")"
+          chmod 600 "$SECRETS_FILE"
+          SECRETS_FILE="$SECRETS_FILE" node "${ACTION_PATH}/../../../scripts/cf-env-secrets.mjs" prepare-secrets
+          if [ -s "$SECRETS_FILE" ]; then
+            EXTRA_ARGS+=" --secrets-file $(printf '%q' "$SECRETS_FILE")"
+          else
+            rm -f "$SECRETS_FILE"
+            SECRETS_FILE=""
+          fi
+        fi
+
+        unset DEPLOY_SECRETS_JSON
+        unset DOPPLER_TOKEN
+        FINAL_CMD="$CMD"
+        if [ -n "$EXTRA_ARGS" ]; then
+          if [[ "$CMD" =~ ^npm[[:space:]]+run[[:space:]] ]] && [[ "$CMD" != *" -- "* ]]; then
+            FINAL_CMD="${CMD} --${EXTRA_ARGS}"
+          else
+            FINAL_CMD="${CMD}${EXTRA_ARGS}"
+          fi
+        fi
+        bash -euo pipefail -c "$FINAL_CMD"
+
+    - name: Post-deploy smoke check
+      id: smoke_check
+      if: inputs.smoke-url != ''
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        SMOKE_URL: ${{ inputs.smoke-url }}
+        EXPECTED_FIELD: ${{ inputs.smoke-expected-json-field }}
+        EXPECTED_VALUES: ${{ inputs.smoke-expected-json-values }}
+        FOLLOW_REDIRECTS: ${{ inputs.smoke-follow-redirects }}
+      run: |
+        set -euo pipefail
+        TMP_BODY="$(mktemp "${RUNNER_TEMP:-/tmp}/smoke-body.XXXXXX")"
+        trap 'rm -f "$TMP_BODY"' EXIT
+
+        CURL_FLAGS=(-sS --max-time 10)
+        if [ "$FOLLOW_REDIRECTS" = "true" ]; then
+          CURL_FLAGS+=(-L)
+        fi
+
+        echo "Checking $SMOKE_URL ..."
+        STATUS="000"
+        for attempt in 1 2 3 4 5; do
+          STATUS="$(curl "${CURL_FLAGS[@]}" -o "$TMP_BODY" -w '%{http_code}' "$SMOKE_URL" || true)"
+
+          if [ "$STATUS" = "200" ]; then
+            if [ -z "$EXPECTED_FIELD" ]; then
+              echo "Smoke check passed on attempt $attempt (HTTP 200)."
+              exit 0
+            fi
+            if BODY_FILE="$TMP_BODY" node "${ACTION_PATH}/../../../scripts/cf-env-secrets.mjs" assert-json-field; then
+              echo "Smoke check passed on attempt $attempt (HTTP 200, $EXPECTED_FIELD verified)."
+              exit 0
+            fi
+          fi
+
+          if [ "$attempt" -lt 5 ]; then
+            echo "Attempt $attempt failed (HTTP ${STATUS:-000}); retrying in 4s..."
+            sleep 4
+          fi
+        done
+
+        echo "::error::Post-deploy smoke check failed for $SMOKE_URL after 5 attempts (last HTTP status: ${STATUS:-000})."
+        exit 1
+
+    - name: Rollback Cloudflare Worker on failed smoke check
+      if: failure() && inputs.auto-rollback == 'true' && steps.worker_deploy.outcome == 'success' && steps.smoke_check.outcome == 'failure'
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        WRANGLER_ENV: ${{ inputs.wrangler-env }}
+        WRANGLER_CONFIG: ${{ inputs.wrangler-config }}
+        CLOUDFLARE_API_TOKEN: ${{ inputs.cloudflare-api-token }}
+        CLOUDFLARE_ACCOUNT_ID: ${{ inputs.cloudflare-account-id }}
+      run: |
+        set -euo pipefail
+        echo "::warning::Post-deploy smoke check failed; rolling back Cloudflare Worker..."
+        ARGS=(rollback --yes --message "Auto-rollback: post-deploy smoke check failed")
+        if [ -n "$WRANGLER_CONFIG" ]; then
+          ARGS+=(--config "$WRANGLER_CONFIG")
+        fi
+        if [ -n "$WRANGLER_ENV" ]; then
+          ARGS+=(--env "$WRANGLER_ENV")
+        fi
+        npx --no-install wrangler "${ARGS[@]}"

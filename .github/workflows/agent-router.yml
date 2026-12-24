@@ -144,7 +144,7 @@ jobs:
         with:
           node-version-file: .workflows-control-plane/.node-version
 
-      - name: Classify event into solve, spec, fix, triage, or noop
+      - name: Classify event into solve, spec, triage, or noop
         id: classify
         env:
           EVENT_NAME: ${{ inputs.event-name }}
@@ -186,41 +186,22 @@ jobs:
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
 
-  fix:
-    name: Dispatch PR Autofix
-    needs: route
-    if: needs.route.outputs.action == 'fix'
-    uses: padgett-andrew/workflows/.github/workflows/pr-autofix.yml@v2
-    with:
-      pr-number: ${{ fromJSON(needs.route.outputs.target-number) }}
-      provider: ${{ needs.route.outputs.provider == 'auto' && inputs.provider || needs.route.outputs.provider }}
-      model: ${{ inputs.model }}
-      stack: ${{ inputs.stack }}
-      verify-command: ${{ inputs.verify-command }}
-      install-command: ${{ inputs.install-command }}
-      working-directory: ${{ inputs.working-directory }}
-      allowed-actors: ${{ inputs.allowed-actors }}
-      force: true
-      project-number: ${{ inputs.project-number }}
-      timeout-minutes: ${{ inputs.timeout-minutes }}
-    secrets:
-      AGENT_GH_TOKEN: ${{ secrets.AGENT_GH_TOKEN }}
-      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-
   triage-or-spec:
-    name: Autonomous Triage / Spec (#${{ inputs.issue-number }})
+    name: Autonomous Triage / Spec
     needs: route
     if: needs.route.outputs.action == 'triage' || needs.route.outputs.action == 'spec'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
     outputs:
       auto-solve: ${{ steps.run-readonly.outputs.auto_solve }}
     steps:
       - name: Checkout target repository (read-only context)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          path: target-repo
           persist-credentials: false
 
       - name: Checkout workflows control plane
@@ -250,7 +231,6 @@ jobs:
           ISSUE_NUMBER: ${{ inputs.issue-number }}
           ISSUE_TITLE: ${{ inputs.issue-title }}
           ISSUE_BODY: ${{ inputs.issue-body }}
-          PROJECT_NUMBER: ${{ inputs.project-number }}
         run: |
           set -euo pipefail
           if [ -z "${ANTHROPIC_API_KEY:-}" ] && [ -z "${GEMINI_API_KEY:-}" ] && [ -z "${OPENAI_API_KEY:-}" ]; then
@@ -259,7 +239,7 @@ jobs:
             exit 0
           fi
           OUT_JSON="${RUNNER_TEMP}/triage-result.json"
-          REPO_DIR="$PWD" RESULT_FILE="$OUT_JSON" node .workflows-control-plane/scripts/agent-router.mjs --run-readonly
+          REPO_DIR="$PWD/target-repo" RESULT_FILE="$OUT_JSON" node .workflows-control-plane/scripts/agent-router.mjs --run-readonly
           VERDICT="$(jq -r '.verdict // "NEEDS_SPEC"' "$OUT_JSON")"
           COMMENT_FILE="${RUNNER_TEMP}/triage-comment.md"
           jq -r '.commentBody // ""' "$OUT_JSON" > "$COMMENT_FILE"
@@ -270,10 +250,6 @@ jobs:
             echo "auto_solve=true" >> "$GITHUB_OUTPUT"
           else
             echo "auto_solve=false" >> "$GITHUB_OUTPUT"
-            if [ -n "$PROJECT_NUMBER" ]; then
-              PROJECT_OWNER="padgett-andrew" ITEM_NUMBER="$ISSUE_NUMBER" ITEM_KIND="issue" TARGET_STATUS="Spec" \
-                node .workflows-control-plane/scripts/sync-project-status.mjs || true
-            fi
           fi
 
   triage-solve:
