@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       image-name:
-        description: Image name under ghcr.io (e.g. padgett-andrew/macros-api or macros-api)
+        description: Image name under ghcr.io (e.g. owner/app-api or app-api)
         type: string
         required: true
       context:

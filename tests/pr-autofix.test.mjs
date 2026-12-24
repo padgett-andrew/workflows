@@ -64,7 +64,7 @@ describe("pr-autofix.mjs — eligibility, retry cap & comment formatting", () =>
 
   it("builds bounded repair prompts and attempt-marked PR comments", () => {
     const prompt = buildAutofixPrompt({
-      repoName: "padgett-andrew/macros",
+      repoName: "padgett-andrew/demo-app",
       prNumber: 18,
       prTitle: "chore(fleet): bump design",
       headRef: "chore/fleet-bump-design-v1.7.0",

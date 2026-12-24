@@ -21,11 +21,11 @@ const MOCK_DOPPLER_SECRETS = {
   PORTFOLIO_AUTOMATION_TOKEN: "ghp_automation_token_value",
   PORTFOLIO_AUDIT_TOKEN: "ghp_audit_token_value",
   PORTFOLIO_PROJECT_NUMBER: "2",
-  CLOUDFLARE_ACCOUNT_ID: "a37c57340c5239efc9e7acd8ae809ab1",
+  CLOUDFLARE_ACCOUNT_ID: "0123456789abcdef0123456789abcdef",
 };
 
 describe("sync-portfolio-secrets.mjs — least-privilege planning & execution", () => {
-  it("plans least-privilege secrets and variables across all 10 portfolio repos", () => {
+  it("plans least-privilege secrets and variables across portfolio repos", () => {
     const manifest = loadPortfolioManifest();
     const { operations, missingRequired } = planPortfolioSync({
       manifest,
@@ -68,8 +68,14 @@ describe("sync-portfolio-secrets.mjs — least-privilege planning & execution", 
     );
   });
 
-  it("syncs CLOUDFLARE_API_TOKEN strictly to the 5 Cloudflare (-cf) repos when present", () => {
+  it("syncs CLOUDFLARE_API_TOKEN strictly to Cloudflare (-cf) repos when present", () => {
     const manifest = loadPortfolioManifest();
+    const expectedCfRepos = manifest.repos
+      .filter((r) => String(r.stack ?? "").endsWith("-cf"))
+      .map((r) => `secret:${manifest.owner}/${r.name}`)
+      .sort();
+    assert.ok(expectedCfRepos.length > 0);
+
     const { operations } = planPortfolioSync({
       manifest,
       dopplerSecrets: {
@@ -79,12 +85,27 @@ describe("sync-portfolio-secrets.mjs — least-privilege planning & execution", 
       keyFilter: "CLOUDFLARE_API_TOKEN",
     });
 
-    assert.deepEqual(operations.map((o) => `${o.kind}:${o.repo}`).sort(), [
-      "secret:padgett-andrew/apadgett-com",
-      "secret:padgett-andrew/kantorei",
-      "secret:padgett-andrew/macros",
-      "secret:padgett-andrew/personal-finance",
-      "secret:padgett-andrew/weather",
+    assert.deepEqual(operations.map((o) => `${o.kind}:${o.repo}`).sort(), expectedCfRepos);
+
+    const synthetic = planPortfolioSync({
+      manifest: {
+        owner: "example-org",
+        repos: [
+          { name: "demo-site", stack: "astro-cf" },
+          { name: "demo-app", stack: "solid-cf" },
+          { name: "demo-python", stack: "python-uv" },
+          { name: "demo-ops", stack: "ops" },
+        ],
+      },
+      dopplerSecrets: {
+        ...MOCK_DOPPLER_SECRETS,
+        CLOUDFLARE_API_TOKEN: "cf_deploy_tok",
+      },
+      keyFilter: "CLOUDFLARE_API_TOKEN",
+    });
+    assert.deepEqual(synthetic.operations.map((o) => `${o.kind}:${o.repo}`).sort(), [
+      "secret:example-org/demo-app",
+      "secret:example-org/demo-site",
     ]);
   });
 
