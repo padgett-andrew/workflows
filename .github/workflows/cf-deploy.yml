@@ -383,6 +383,12 @@ jobs:
               async function main() {
                 const skip = new Set([
                   "GITHUB_TOKEN",
+                  "AGENT_GH_TOKEN",
+                  "PORTFOLIO_AUTOMATION_TOKEN",
+                  "PORTFOLIO_AUDIT_TOKEN",
+                  "PORTFOLIO_PROJECT_NUMBER",
+                  "ANTHROPIC_API_KEY",
+                  "OPENAI_API_KEY",
                   "CLOUDFLARE_API_TOKEN",
                   "CLOUDFLARE_ACCOUNT_ID",
                   "BUILD_SECRETS_JSON",
