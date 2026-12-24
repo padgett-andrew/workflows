@@ -81,18 +81,16 @@ export function buildProviderCommand(
   const spec = PROVIDER_SPECS[provider];
   if (!spec) throw new Error(`Unsupported agent provider "${provider}"`);
   const command = toolsBinDir ? path.join(toolsBinDir, spec.binary) : spec.binary;
-  const trimmedModel = String(model ?? "").trim();
-  const promptText = String(prompt ?? "");
-  const modelArgs = trimmedModel ? ["--model", trimmedModel] : [];
-  let args;
-  if (provider === "claude") {
-    const flags = ["--max-turns", String(maxTurns), "--permission-mode", "acceptEdits"];
-    args = ["-p", promptText, "--output-format", "json", ...flags, ...modelArgs];
-  } else if (provider === "codex") {
-    args = ["exec", "--full-auto", ...modelArgs, promptText];
-  } else {
-    args = ["-p", promptText, "--yolo", "--output-format", "json", ...modelArgs];
-  }
+  const m = String(model ?? "").trim();
+  const modelArgs = m ? ["--model", m] : [];
+  const p = String(prompt ?? "");
+  const claudeFlags = ["--max-turns", String(maxTurns), "--permission-mode", "acceptEdits"];
+  const args =
+    provider === "claude"
+      ? ["-p", p, "--output-format", "json", ...claudeFlags, ...modelArgs]
+      : provider === "codex"
+        ? ["exec", "--full-auto", ...modelArgs, p]
+        : ["-p", p, "--yolo", "--skip-trust", "--output-format", "json", ...modelArgs];
   return { command, args, ...spec };
 }
 
@@ -169,13 +167,15 @@ function defaultRunVerify(verifyCommand, { cwd, env, runCommand = defaultRunComm
 
 function defaultExecProvider(opts) {
   const { command, args } = buildProviderCommand(opts.provider, opts);
-  return opts.runCommand(command, args, { cwd: opts.cwd, env: opts.env });
+  const env =
+    opts.provider === "gemini" ? { ...opts.env, GEMINI_CLI_TRUST_WORKSPACE: "true" } : opts.env;
+  return opts.runCommand(command, args, { cwd: opts.cwd, env });
 }
 
-function parseNonNegativeInt(raw, fallback) {
-  const parsed = Number.parseInt(String(raw ?? ""), 10);
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
-}
+const parseNonNegativeInt = (raw, fallback) => {
+  const n = Number.parseInt(String(raw ?? ""), 10);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
+};
 
 function buildFinalOutcome(ctx, changedFiles, forbiddenCheck, verifyPassed, lastOutput, attempts) {
   const ok = verifyPassed && forbiddenCheck.ok && changedFiles.length > 0;
