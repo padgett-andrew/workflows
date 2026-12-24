@@ -266,7 +266,8 @@ export function runReadonlyAgent({
     maxTurns: 6,
     toolsBinDir: binDir,
   });
-  const raw = runCommand(command, args, { cwd: repoDir, env });
+  const runEnv = resolved === "gemini" ? { ...env, GEMINI_CLI_TRUST_WORKSPACE: "true" } : env;
+  const raw = runCommand(command, args, { cwd: repoDir, env: runEnv });
   const text = extractAgentText(raw);
   if (mode === "triage") {
     const { verdict, body } = parseTriageVerdict(text);

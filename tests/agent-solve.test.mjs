@@ -311,6 +311,7 @@ describe("run-headless-agent: provider resolution, commands, and forbidden-path 
       "-p",
       "fix bug",
       "--yolo",
+      "--skip-trust",
       "--output-format",
       "json",
       "--model",
