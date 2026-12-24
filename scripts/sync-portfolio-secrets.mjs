@@ -29,7 +29,15 @@ export const CONSUMER_REQUIRED_SECRETS = [
 ];
 
 export const OPTIONAL_AGENT_SECRETS = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY"];
+export const CLOUDFLARE_OPTIONAL_SECRETS = ["CLOUDFLARE_API_TOKEN"];
+export const CLOUDFLARE_OPTIONAL_VARIABLES = ["CLOUDFLARE_ACCOUNT_ID"];
 export const PORTFOLIO_VARIABLES = ["PORTFOLIO_PROJECT_NUMBER"];
+
+export function isCloudflareRepo(repo) {
+  return String(repo?.stack ?? "")
+    .trim()
+    .endsWith("-cf");
+}
 
 const VALUE_FLAGS = {
   "--manifest": (opts, v) => {
@@ -131,7 +139,7 @@ function collectKeyOps({ fullRepo, kind, keys, required, dopplerSecrets, targetK
   return { ops, missing };
 }
 
-function planRepoOperations({ fullRepo, isControlPlane, dopplerSecrets, targetKey }) {
+function planRepoOperations({ fullRepo, isControlPlane, isCloudflare, dopplerSecrets, targetKey }) {
   const groups = [
     {
       kind: "secret",
@@ -141,6 +149,12 @@ function planRepoOperations({ fullRepo, isControlPlane, dopplerSecrets, targetKe
     { kind: "secret", keys: OPTIONAL_AGENT_SECRETS, required: false },
     { kind: "variable", keys: PORTFOLIO_VARIABLES, required: true },
   ];
+  if (isCloudflare) {
+    groups.push(
+      { kind: "secret", keys: CLOUDFLARE_OPTIONAL_SECRETS, required: false },
+      { kind: "variable", keys: CLOUDFLARE_OPTIONAL_VARIABLES, required: false }
+    );
+  }
   const ops = [];
   const missing = [];
   for (const group of groups) {
@@ -172,6 +186,7 @@ export function planPortfolioSync({ manifest, dopplerSecrets, repoFilter = "", k
     const res = planRepoOperations({
       fullRepo: `${owner}/${repo.name}`,
       isControlPlane: repo.name === "workflows",
+      isCloudflare: isCloudflareRepo(repo),
       dopplerSecrets,
       targetKey,
     });
