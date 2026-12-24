@@ -42,7 +42,7 @@ function createMockManifest() {
         verifyCommand: "npm run verify",
       },
       {
-        name: "personal-finance",
+        name: "demo-app",
         tier: 1,
         stack: "solid-cf",
         usesNode: true,
@@ -101,7 +101,7 @@ describe("portfolio-audit decision-engine & --json drift extraction", () => {
     assert.equal(rows[0].decisionEngine, "`engine-v1.0.0`");
     assert.deepEqual(rows[0].driftReasons, ["standards", "decision-engine"]);
 
-    assert.equal(rows[1].name, "personal-finance");
+    assert.equal(rows[1].name, "demo-app");
     assert.equal(rows[1].drifted, false);
     assert.equal(rows[1].decisionEngine, "`engine-v1.1.0`");
 
@@ -220,7 +220,7 @@ describe("portfolio-propagate planning & deterministic file updates", () => {
 
       const plan = planRepoBumps({
         owner: "padgett-andrew",
-        name: "macros",
+        name: "demo-mono",
         packageDirs: ["frontend"],
         verifyCommand: "make verify",
         driftReasons: ["standards", "design", "decision-engine", "node"],

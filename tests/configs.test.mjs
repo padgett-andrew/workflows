@@ -273,63 +273,129 @@ describe("shared config presets & package manifest", () => {
     assert.equal(cfg.options.tsPreCompilationDeps, true);
   });
 
-  it("validates portfolio manifest (10 active repos) and hardened audit helpers", () => {
+  it("validates portfolio manifest schema and hardened audit helpers", () => {
     const manifest = JSON.parse(
       fs.readFileSync(path.join(REPO_ROOT, "configs/portfolio.json"), "utf8")
     );
-    assert.equal(manifest.repos.length, 10);
+    assert.equal(typeof manifest.owner, "string");
+    assert.ok(manifest.owner.length > 0, "manifest.owner must be non-empty");
+    assert.ok(
+      Array.isArray(manifest.repos) && manifest.repos.length > 0,
+      "manifest.repos must be a non-empty array"
+    );
+
+    const seenNames = new Set();
     for (const repo of manifest.repos) {
+      assert.equal(typeof repo.name, "string");
+      assert.ok(repo.name.length > 0, "repo.name must be non-empty");
+      assert.equal(seenNames.has(repo.name), false, `Duplicate repo entry: ${repo.name}`);
+      seenNames.add(repo.name);
+      assert.ok(repo.tier === 1 || repo.tier === 2, `${repo.name} must define tier 1 or 2`);
+      assert.equal(
+        typeof repo.stack === "string" && repo.stack.length > 0,
+        true,
+        `${repo.name} must define a non-empty stack`
+      );
+      for (const flag of [
+        "usesNode",
+        "usesDesign",
+        "usesStandards",
+        "usesDecisionEngine",
+        "usesWorkflows",
+      ]) {
+        assert.equal(typeof repo[flag], "boolean", `${repo.name} must define boolean ${flag}`);
+      }
+      assert.ok(Array.isArray(repo.packageDirs), `${repo.name} must define packageDirs array`);
       assert.equal(
         typeof repo.verifyCommand === "string" && repo.verifyCommand.length > 0,
         true,
         `${repo.name} must define a non-empty verifyCommand`
       );
-      assert.equal(
-        typeof repo.usesDecisionEngine,
-        "boolean",
-        `${repo.name} must define boolean usesDecisionEngine`
-      );
+      if (repo.health !== undefined) {
+        const entries = Array.isArray(repo.health) ? repo.health : [repo.health];
+        assert.ok(entries.length > 0, `${repo.name}.health must not be empty`);
+        for (const entry of entries) {
+          assert.match(entry.url, /^https:\/\//, `${repo.name} health url must use https://`);
+        }
+      }
     }
-    assert.deepEqual(
-      manifest.repos.filter((r) => r.usesDecisionEngine).map((r) => r.name),
-      ["apadgett-com", "personal-finance"]
-    );
-    assert.equal(manifest.repos.find((r) => r.name === "macros")?.verifyCommand, "make verify");
-    assert.equal(manifest.repos.find((r) => r.name === "kantorei")?.usesDesign, true);
-    assert.deepEqual(manifest.repos.find((r) => r.name === "kantorei")?.health, {
-      url: "https://kantoreimn.org/api/health",
-      enabled: false,
-      expectedJsonField: "status",
-      expectedJsonValues: "ok,healthy",
-    });
-    assert.equal(manifest.repos.find((r) => r.name === "padgett-server")?.usesStandards, true);
 
     const endpoints = extractHealthEndpoints(manifest);
-    assert.deepEqual(
-      endpoints.map((e) => e.name),
-      ["apadgett-com", "personal-finance", "weather", "macros-web", "macros-api"]
-    );
-    assert.equal(
-      endpoints.find((e) => e.name === "personal-finance")?.url,
-      "https://finance.apadgett.com/health?db=1"
-    );
-    assert.equal(
-      endpoints.find((e) => e.name === "macros-web")?.url,
-      "https://macros.apadgett.com/"
-    );
+    assert.ok(endpoints.length > 0, "extractHealthEndpoints should return enabled endpoints");
+    for (const endpoint of endpoints) {
+      assert.equal(typeof endpoint.name, "string");
+      assert.match(endpoint.url, /^https:\/\//);
+      assert.equal(typeof endpoint.expected_json_field, "string");
+      assert.equal(typeof endpoint.expected_json_values, "string");
+    }
+
+    const syntheticHealthManifest = {
+      repos: [
+        {
+          name: "demo-site",
+          health: { url: "https://site.example.com/" },
+        },
+        {
+          name: "demo-suite",
+          health: [
+            { name: "demo-web", url: "https://suite.example.com/" },
+            {
+              name: "demo-api",
+              url: "https://api.suite.example.com/readyz",
+              expectedJsonField: "status",
+              expectedJsonValues: "ok,ready,healthy",
+            },
+          ],
+        },
+        {
+          name: "demo-disabled",
+          health: {
+            url: "https://disabled.example.com/api/health",
+            enabled: false,
+            expectedJsonField: "status",
+            expectedJsonValues: "ok,healthy",
+          },
+        },
+      ],
+    };
+    assert.deepEqual(extractHealthEndpoints(syntheticHealthManifest), [
+      {
+        name: "demo-site",
+        url: "https://site.example.com/",
+        expected_json_field: "",
+        expected_json_values: "ok,healthy",
+      },
+      {
+        name: "demo-web",
+        url: "https://suite.example.com/",
+        expected_json_field: "",
+        expected_json_values: "ok,healthy",
+      },
+      {
+        name: "demo-api",
+        url: "https://api.suite.example.com/readyz",
+        expected_json_field: "status",
+        expected_json_values: "ok,ready,healthy",
+      },
+    ]);
 
     const reenabled = extractHealthEndpoints({
       repos: [
         {
-          name: "kantorei",
-          health: { ...manifest.repos.find((r) => r.name === "kantorei").health, enabled: true },
+          name: "demo-disabled",
+          health: {
+            url: "https://disabled.example.com/api/health",
+            enabled: true,
+            expectedJsonField: "status",
+            expectedJsonValues: "ok,healthy",
+          },
         },
       ],
     });
     assert.deepEqual(reenabled, [
       {
-        name: "kantorei",
-        url: "https://kantoreimn.org/api/health",
+        name: "demo-disabled",
+        url: "https://disabled.example.com/api/health",
         expected_json_field: "status",
         expected_json_values: "ok,healthy",
       },
@@ -354,11 +420,14 @@ describe("shared config presets & package manifest", () => {
       []
     );
 
-    const padgettServer = manifest.repos.find((r) => r.name === "padgett-server");
-    assert.deepEqual(resolveNodeVersionPaths(padgettServer), [
+    assert.deepEqual(resolveNodeVersionPaths({ packageDirs: ["apps/web"] }), [
       ".node-version",
-      "stacks/padgett-home/.node-version",
+      "apps/web/.node-version",
     ]);
+    assert.deepEqual(
+      resolveNodeVersionPaths({ nodeVersionFile: "frontend/.node-version", packageDirs: ["."] }),
+      ["frontend/.node-version"]
+    );
 
     // Test multi-packageDir drift & API error vs 404 distinction via mock client
     const mockClient = {

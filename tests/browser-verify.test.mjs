@@ -606,7 +606,7 @@ describe("scripts/run-browser-audit.mjs", () => {
 
   it("downgrades ONLY cross-origin Chromium unload Permissions-Policy deprecation logs to non-fatal notices", async () => {
     const unloadText = "Permissions policy violation: unload is not allowed in this document.";
-    const target = "https://pr-5-kantorei-web.apadgettski.workers.dev/support";
+    const target = "https://pr-5-example-web.example.workers.dev/support";
     const thirdPartyScript = "https://secure.lglforms.com/assets/form_engine/application-abc123.js";
 
     assert.equal(
@@ -621,7 +621,7 @@ describe("scripts/run-browser-audit.mjs", () => {
     assert.equal(
       isThirdPartyUnloadPermissionsNotice({
         text: unloadText,
-        locationUrl: "https://pr-5-kantorei-web.apadgettski.workers.dev/_astro/app.js",
+        locationUrl: "https://pr-5-example-web.example.workers.dev/_astro/app.js",
         pageUrl: target,
         currentPageUrl: target,
       }),
@@ -630,9 +630,9 @@ describe("scripts/run-browser-audit.mjs", () => {
     assert.equal(
       isThirdPartyUnloadPermissionsNotice({
         text: unloadText,
-        locationUrl: "https://www.kantorei.net/_astro/app.js",
-        pageUrl: "https://kantorei.net/support",
-        currentPageUrl: "https://www.kantorei.net/support",
+        locationUrl: "https://www.example.org/_astro/app.js",
+        pageUrl: "https://example.org/support",
+        currentPageUrl: "https://www.example.org/support",
       }),
       false
     );
@@ -671,7 +671,7 @@ describe("scripts/run-browser-audit.mjs", () => {
       consoleErrors: [{ text: unloadText, url: thirdPartyScript }],
     });
     const passReport = await runBrowserAudit({
-      targetUrl: "https://pr-5-kantorei-web.apadgettski.workers.dev",
+      targetUrl: "https://pr-5-example-web.example.workers.dev",
       axePaths: "/support",
       loadDeps: () => thirdPartyUnloadMock,
       navRetries: 0,
@@ -693,12 +693,12 @@ describe("scripts/run-browser-audit.mjs", () => {
       consoleErrors: [
         {
           text: unloadText,
-          url: "https://pr-5-kantorei-web.apadgettski.workers.dev/_astro/app.js",
+          url: "https://pr-5-example-web.example.workers.dev/_astro/app.js",
         },
       ],
     });
     const firstPartyFail = await runBrowserAudit({
-      targetUrl: "https://pr-5-kantorei-web.apadgettski.workers.dev",
+      targetUrl: "https://pr-5-example-web.example.workers.dev",
       axePaths: "/support",
       loadDeps: () => firstPartyUnloadMock,
       navRetries: 0,
@@ -723,7 +723,7 @@ describe("scripts/run-browser-audit.mjs", () => {
       ],
     });
     const strictFail = await runBrowserAudit({
-      targetUrl: "https://pr-5-kantorei-web.apadgettski.workers.dev",
+      targetUrl: "https://pr-5-example-web.example.workers.dev",
       axePaths: "/support",
       loadDeps: () => cspAndOtherErrorsMock,
       navRetries: 0,
@@ -776,14 +776,14 @@ describe("scripts/run-browser-audit.mjs", () => {
       }
     }
 
-    const baseUrl = "https://finance-demo.apadgett.com/";
+    const baseUrl = "https://demo.example.com/";
     const desktopViewport = VIEWPORTS[0];
 
     // 1. Same-origin POST /api/telemetry with kind === "error" fails auditPageTarget
     const errorBeaconPage = createDirectPage({
       requests: [
         makeMockRequest({
-          url: "https://finance-demo.apadgett.com/api/telemetry",
+          url: "https://demo.example.com/api/telemetry",
           body: JSON.stringify({
             kind: "error",
             name: "Error",
@@ -809,7 +809,7 @@ describe("scripts/run-browser-audit.mjs", () => {
     const vitalBeaconPage = createDirectPage({
       requests: [
         makeMockRequest({
-          url: "https://finance-demo.apadgett.com/api/telemetry",
+          url: "https://demo.example.com/api/telemetry",
           body: JSON.stringify({ kind: "vital", name: "LCP", value: 250 }),
         }),
       ],
@@ -837,34 +837,34 @@ describe("scripts/run-browser-audit.mjs", () => {
           }),
         }),
         makeMockRequest({
-          url: "https://finance-demo.apadgett.com/api/telemetry",
+          url: "https://demo.example.com/api/telemetry",
           body: "not valid json {{{",
         }),
         makeMockRequest({
-          url: "https://finance-demo.apadgett.com/api/telemetry",
+          url: "https://demo.example.com/api/telemetry",
           body: null,
         }),
         makeMockRequest({
-          url: "https://finance-demo.apadgett.com/api/telemetry",
+          url: "https://demo.example.com/api/telemetry",
           body: JSON.stringify(["not", "an", "object"]),
         }),
         makeMockRequest({
-          url: "https://finance-demo.apadgett.com/api/telemetry",
+          url: "https://demo.example.com/api/telemetry",
           body: () => {
             throw new Error("Binary postData unreadable");
           },
         }),
         makeMockRequest({
           method: "GET",
-          url: "https://finance-demo.apadgett.com/api/telemetry",
+          url: "https://demo.example.com/api/telemetry",
           body: JSON.stringify({ kind: "error", name: "Error", message: "GET ignored" }),
         }),
         makeMockRequest({
-          url: "https://finance-demo.apadgett.com/api/telemetry-debug",
+          url: "https://demo.example.com/api/telemetry-debug",
           body: JSON.stringify({ kind: "error", name: "Error", message: "Wrong path" }),
         }),
         makeMockRequest({
-          url: "https://finance-demo.apadgett.com/api/other",
+          url: "https://demo.example.com/api/other",
           body: JSON.stringify({ kind: "error", name: "Error", message: "Other API" }),
         }),
         null,
@@ -884,19 +884,19 @@ describe("scripts/run-browser-audit.mjs", () => {
     assert.equal(
       formatTelemetryErrorBeacon({
         method: "post",
-        requestUrl: "https://www.finance.apadgett.com/sub/api/telemetry?v=1",
+        requestUrl: "https://www.app.example.com/sub/api/telemetry?v=1",
         postData: JSON.stringify({ kind: "error", message: "Fallback label check" }),
-        pageUrl: "https://finance.apadgett.com/",
-        currentPageUrl: "https://www.finance.apadgett.com/login",
+        pageUrl: "https://app.example.com/",
+        currentPageUrl: "https://www.app.example.com/login",
       }),
       "Client telemetry error beacon (unknown): Fallback label check"
     );
     assert.equal(
       formatTelemetryErrorBeacon({
         method: "POST",
-        requestUrl: "https://finance.apadgett.com/api/telemetry/",
+        requestUrl: "https://app.example.com/api/telemetry/",
         postData: JSON.stringify({ kind: "error", source: "RouteErrorCard" }),
-        pageUrl: "https://finance.apadgett.com/",
+        pageUrl: "https://app.example.com/",
       }),
       "Client telemetry error beacon (RouteErrorCard): (no message)"
     );
@@ -910,7 +910,7 @@ describe("scripts/run-browser-audit.mjs", () => {
           for (const fn of listeners.get("request") ?? []) {
             fn(
               makeMockRequest({
-                url: "https://finance-demo.apadgett.com/api/telemetry",
+                url: "https://demo.example.com/api/telemetry",
                 body: JSON.stringify({
                   kind: "error",
                   name: "Error",
@@ -989,7 +989,7 @@ describe("scripts/run-browser-audit.mjs", () => {
     const events = [];
     const registeredRoutes = [];
     const page = {
-      url: () => "https://finance-demo.apadgett.com/",
+      url: () => "https://demo.example.com/",
       on() {},
       async route(matcher, handler) {
         events.push("route");
@@ -1013,7 +1013,7 @@ describe("scripts/run-browser-audit.mjs", () => {
 
     const result = await auditPageTarget({
       page,
-      url: "https://finance-demo.apadgett.com/",
+      url: "https://demo.example.com/",
       viewport: VIEWPORTS[0],
       AxeBuilder: PassAxeBuilder,
       navRetries: 0,
@@ -1023,11 +1023,11 @@ describe("scripts/run-browser-audit.mjs", () => {
     assert.equal(registeredRoutes.length, 1);
 
     const { matcher, handler } = registeredRoutes[0];
-    assert.equal(matcher(new URL("https://finance-demo.apadgett.com/api/telemetry")), true);
-    assert.equal(matcher(new URL("https://finance-demo.apadgett.com/api/telemetry/")), true);
-    assert.equal(matcher(new URL("https://finance-demo.apadgett.com/sub/api/telemetry?v=1")), true);
-    assert.equal(matcher(new URL("https://finance-demo.apadgett.com/api/telemetry-debug")), false);
-    assert.equal(matcher(new URL("https://finance-demo.apadgett.com/api/health")), false);
+    assert.equal(matcher(new URL("https://demo.example.com/api/telemetry")), true);
+    assert.equal(matcher(new URL("https://demo.example.com/api/telemetry/")), true);
+    assert.equal(matcher(new URL("https://demo.example.com/sub/api/telemetry?v=1")), true);
+    assert.equal(matcher(new URL("https://demo.example.com/api/telemetry-debug")), false);
+    assert.equal(matcher(new URL("https://demo.example.com/api/health")), false);
     assert.equal(matcher(null), false);
 
     let continueCalls = 0;

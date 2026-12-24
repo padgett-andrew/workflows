@@ -332,7 +332,7 @@ describe("sync-project-status.mjs — GraphQL field matching & sync flow", () =>
         "custom-user",
         "--project=7",
         "--repo",
-        "macros",
+        "demo-app",
         "--number",
         "99",
         "--status=In Review",
@@ -352,7 +352,7 @@ describe("sync-project-status.mjs — GraphQL field matching & sync flow", () =>
     assert.deepEqual(parsed, {
       owner: "custom-user",
       projectNumber: "7",
-      repo: "macros",
+      repo: "demo-app",
       itemNumber: "99",
       targetStatus: "In Review",
       itemKind: "pull_request",
