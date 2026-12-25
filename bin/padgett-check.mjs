@@ -9,15 +9,16 @@ import {
 const USAGE = `padgett-check — Zero-dependency repository fitness CLI (@apadgett/standards)
 
 Usage:
-  padgett-check [--all] [--sizes] [--hygiene] [--docs] [--migrations] [--workflows] [--cwd <dir>] [--strict] [--verbose] [--json]
+  padgett-check [--all] [--sizes] [--hygiene] [--docs] [--migrations] [--workflows] [--compose-dr] [--cwd <dir>] [--strict] [--verbose] [--json]
 
 Check flags:
-  --all                 Run all five checks (default when no check flag is given)
+  --all                 Run all checks (default when no check flag is given; compose-dr is opt-in via standards.json)
   --sizes               Logical-line size & append-growth check (400 warn / 750 ceiling; 600/1000 .rs)
   --hygiene             Tracked secret files, Node/Docker parity, Wrangler, .npmrc, theme-init checks
   --docs                Verify backticked repo paths, relative links, npm scripts, and Make targets
   --migrations          Expand-and-contract SQL migration guard (Drizzle + Goose)
   --workflows           GitHub Actions SHA pinning, permissions, timeouts, injection, and bot checks
+  --compose-dr          Docker Compose Postgres/PostGIS/pgvector backup, restore & data-mount exclusion parity
 
 Size override flags (optional; override standards.json; support --flag=value):
   --roots <csv>             Comma-separated directories to scan
@@ -70,6 +71,7 @@ const CHECK_FLAGS = new Map([
   ["--docs", ["docs"]],
   ["--migrations", ["migrations"]],
   ["--workflows", ["workflows"]],
+  ["--compose-dr", ["composeDr"]],
 ]);
 
 const SIZE_VALUE_FLAGS = new Map([

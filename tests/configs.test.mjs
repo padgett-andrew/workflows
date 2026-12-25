@@ -14,7 +14,7 @@ const { createDepcruiseConfig } = require("../configs/depcruise.base.cjs");
 const REPO_ROOT = path.resolve(".");
 
 describe("shared config presets & package manifest", () => {
-  it("parses all JSON presets cleanly, aligns package version 2.5.0, and confirms retired/dead presets are absent", () => {
+  it("parses all JSON presets cleanly, aligns package version 2.6.0, and confirms retired/dead presets are absent", () => {
     const jsonFiles = [
       "package.json",
       "biome-manifest.json",
@@ -55,7 +55,7 @@ describe("shared config presets & package manifest", () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"));
     const nodeVersion = fs.readFileSync(path.join(REPO_ROOT, ".node-version"), "utf8").trim();
 
-    assert.equal(pkg.version, "2.5.0");
+    assert.equal(pkg.version, "2.6.0");
     assert.equal(nodeVersion, "24");
     assert.ok(pkg.files.includes("skills"), "package.json#files must include skills");
     assert.match(pkg.peerDependencies["dependency-cruiser"], /\^18\.0\.0/);

@@ -12,8 +12,8 @@ This repository is strictly public and generic — containing zero private repos
 flowchart LR
   subgraph Public["padgett-andrew/workflows (Public Library)"]
     direction TB
-    PKG["@apadgett/standards (v2.5.0)<br/>Biome 2.6 · ESLint Solid · Depcruise · TS · Renovate"]
-    CLI["padgett-check CLI<br/>sizes · hygiene · docs · migrations · workflows"]
+    PKG["@apadgett/standards (v2.6.0)<br/>Biome 2.6 · ESLint Solid · Depcruise · TS · Renovate"]
+    CLI["padgett-check CLI<br/>sizes · hygiene · docs · migrations · workflows · compose-dr"]
     WFS["Reusable Workflows (@v2)<br/>cf-verify · cf-preview · cf-deploy · browser-verify<br/>go-verify · python-verify · docker-publish · ops-verify<br/>health-monitor · ai-eval · agent-solve · agent-router"]
     ACT["Composite Actions & Scripts<br/>cf-deploy-core · cf-preview-core · browser-verify-core<br/>go-verify-core · agent-solve-core · gitleaks/actionlint-scan"]
     WFS --> ACT
@@ -46,7 +46,7 @@ Ensure `.npmrc` includes `allow-git=root` (required by npm 12+ on Node 24 for Gi
 ```json
 {
   "devDependencies": {
-    "@apadgett/standards": "github:padgett-andrew/workflows#v2.5.0"
+    "@apadgett/standards": "github:padgett-andrew/workflows#v2.6.0"
   }
 }
 ```
@@ -66,14 +66,28 @@ Ensure `.npmrc` includes `allow-git=root` (required by npm 12+ on Node 24 for Gi
 Zero-dependency ESM CLI driven by an optional repo-root `standards.json` (schema-validated on load):
 
 ```bash
-npx padgett-check --all           # Run sizes, hygiene, docs, migrations, and workflows checks
+npx padgett-check --all           # Run sizes, hygiene, docs, migrations, workflows, and opt-in compose-dr checks
 npx padgett-check --sizes         # Logical-line budgets (400 warn / 750 cap; 600/1000 .rs, #[cfg(test)] excluded), append-growth guard, permanent & ratchet allowlists
 npx padgett-check --hygiene       # Forbidden tracked files, Node/Docker parity, Wrangler, .npmrc, fail-loud theme-init sync
 npx padgett-check --docs          # Verify backticked paths, relative links, shell-fence scripts, and Make targets
 npx padgett-check --migrations    # Expand-and-contract SQL guard (SQL lexer with PostgreSQL $$ blocks + Drizzle + Goose)
 npx padgett-check --workflows     # SHA + # vX.Y.Z pins, least-privilege permissions (rejects write-all), timeouts, injection (including github.head_ref), dep-bot checks
+npx padgett-check --compose-dr    # Opt-in Docker Compose Postgres/PostGIS/pgvector backup, restore, and data-mount exclusion parity
 npx padgett-check --all --verbose # Print every warning line without collapsing repetitive per-rule warnings
 npx padgett-check --all --strict  # Treat warnings as non-zero failures (always prints all warnings)
+```
+
+To enable `--compose-dr` during `--all` in Docker Compose infrastructure repositories, add a `composeDr` block to `standards.json` (disabled by default when omitted so non-Compose repositories see zero noise):
+
+```json
+{
+  "composeDr": {
+    "composeGlobs": ["stacks/*/compose.{yaml,yml}"],
+    "backupScript": "scripts/backup.sh",
+    "restoreScript": "scripts/restore.sh",
+    "excludesFile": "scripts/restic-excludes.txt"
+  }
+}
 ```
 
 Every diagnostic prints self-remediating output:
@@ -131,9 +145,9 @@ Repositories installing `@apadgett/standards` (and optionally `@apadgett/design`
 3. Tag, move floating `v2`, and publish a GitHub Release:
 
 ```bash
-git tag -a v2.5.0 -m "v2.5.0"
-git tag -fa v2 -m "v2 — v2.5.0"
-git push origin main v2.5.0
+git tag -a v2.6.0 -m "v2.6.0"
+git tag -fa v2 -m "v2 — v2.6.0"
+git push origin main v2.6.0
 git push --force origin refs/tags/v2
-gh release create v2.5.0 --title "v2.5.0" --generate-notes
+gh release create v2.6.0 --title "v2.6.0" --generate-notes
 ```

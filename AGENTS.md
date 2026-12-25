@@ -1,6 +1,6 @@
 # Repository Engineering Standards (`AGENTS.md`)
 
-`padgett-andrew/workflows` is the public reusable CI/CD workflow library (`@v2`) and zero-dependency `@apadgett/standards` npm package (`github:padgett-andrew/workflows#v2.5.0`). Private fleet orchestration lives outside this public repository.
+`padgett-andrew/workflows` is the public reusable CI/CD workflow library (`@v2`) and zero-dependency `@apadgett/standards` npm package (`github:padgett-andrew/workflows#v2.6.0`). Private fleet orchestration lives outside this public repository.
 
 ## 1. Non-Negotiable Invariants
 - **Strict Public Trust Boundary:** This repo is public so repositories can call reusable workflows and install `@apadgett/standards` without npm tokens. Never commit secrets, personal PII, private repository names, private production endpoints, cross-repo fleet PATs, or internal LAN hostnames.

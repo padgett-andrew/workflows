@@ -79,6 +79,24 @@ export const DEFAULT_CONFIG = {
     requireTimeout: true,
     forbidDependabotWithRenovate: true,
   },
+  composeDr: {
+    enabled: false,
+    composeGlobs: [
+      "stacks/*/compose.yaml",
+      "stacks/*/compose.yml",
+      "stacks/*/docker-compose.yaml",
+      "stacks/*/docker-compose.yml",
+    ],
+    backupScript: "scripts/backup.sh",
+    backupCommand: "dump_postgres",
+    restoreScript: "scripts/restore.sh",
+    restoreCommand: "restore_postgres",
+    excludesFile: "scripts/restic-excludes.txt",
+    hostRoot: "/opt/stacks",
+    dataTargets: ["/var/lib/postgresql"],
+    imagePattern: "(?:^|/)(?:postgres|postgis|pgvector)(?:[:@]|$)",
+    ignoreContainers: [],
+  },
 };
 
 const SECTION_SCHEMAS = {
@@ -133,6 +151,19 @@ const SECTION_SCHEMAS = {
     requireTimeout: "boolean",
     forbidDependabotWithRenovate: "boolean",
   },
+  composeDr: {
+    enabled: "boolean",
+    composeGlobs: "string[]",
+    backupScript: "nullableString",
+    backupCommand: "string",
+    restoreScript: "nullableString",
+    restoreCommand: "string",
+    excludesFile: "nullableString",
+    hostRoot: "string",
+    dataTargets: "string[]",
+    imagePattern: "string",
+    ignoreContainers: "string[]",
+  },
 };
 
 export function validateConfig(parsed) {
@@ -170,11 +201,20 @@ export function mergeConfig(userConfig = {}, cliOverrides = {}) {
   const safeUser = isPlainObject(userConfig) ? userConfig : {};
   const safeCli = isPlainObject(cliOverrides) ? cliOverrides : {};
 
-  const sections = ["sizes", "hygiene", "docs", "migrations", "workflows"];
+  const sections = ["sizes", "hygiene", "docs", "migrations", "workflows", "composeDr"];
   const merged = {};
   for (const section of sections) {
     const withUser = mergeSection(DEFAULT_CONFIG[section], safeUser[section]);
     merged[section] = mergeSection(withUser, safeCli[section]);
+  }
+
+  // Opt-in ergonomics: declaring a `composeDr` block enables it unless `enabled: false` is explicit
+  if (
+    isPlainObject(safeUser.composeDr) &&
+    !Object.hasOwn(safeUser.composeDr, "enabled") &&
+    !Object.hasOwn(safeCli.composeDr ?? {}, "enabled")
+  ) {
+    merged.composeDr.enabled = true;
   }
 
   merged.sizes.extensionLimits = mergeExtensionLimits(
@@ -199,6 +239,8 @@ export function loadConfig(cwd, cliOverrides = {}) {
     dockerfiles: false,
     wranglerFiles: false,
     nodeVersionFile: false,
+    composeDr: false,
+    composeDrDisabled: false,
   };
 
   if (!fs.existsSync(configPath)) {
@@ -232,6 +274,8 @@ export function loadConfig(cwd, cliOverrides = {}) {
         dockerfiles: Object.hasOwn(parsed.hygiene ?? {}, "dockerfiles"),
         wranglerFiles: Object.hasOwn(parsed.hygiene ?? {}, "wranglerFiles"),
         nodeVersionFile: Object.hasOwn(parsed.hygiene ?? {}, "nodeVersionFile"),
+        composeDr: Object.hasOwn(parsed, "composeDr"),
+        composeDrDisabled: parsed.composeDr?.enabled === false,
       },
     };
   } catch (err) {
